@@ -1,0 +1,2841 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#F1E3CC">
+<meta name="description" content="猫在家：实时陪伴型养猫，从小养起，慢慢变老">
+<link rel="manifest" href="./manifest.json">
+<link rel="icon" href="./icons/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="猫在家">
+<title>猫在家</title>
+<style>
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #EADCC6; overscroll-behavior: none; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif; -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
+  canvas { display: block; width: 100vw; height: 100vh; touch-action: none; position: relative; z-index: 1; }
+  #nameInput {
+    display: none; position: fixed; width: 230px; height: 42px; box-sizing: border-box;
+    border-radius: 12px; border: 1.6px solid #D9C6AF; background: #FFFDF8; color: #4B3A2E;
+    font: 700 17px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+    text-align: center; outline: none; z-index: 10; padding: 0 12px;
+  }
+  #nameInput:focus { border-color: #E39A3F; box-shadow: 0 0 0 3px rgba(227,154,63,0.22); }
+  /* 只在脚本没跑起来（例如手机文件预览、聊天软件预览）时才会露出来的提示 */
+  #bootHint {
+    position: fixed; inset: 0; z-index: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; padding: 28px; box-sizing: border-box;
+    text-align: center; color: #4B3A2E; background: #EADCC6; line-height: 1.8;
+  }
+  #bootHint b { font-size: 22px; margin-bottom: 10px; }
+  #bootHint p { margin: 4px 0; font-size: 14px; max-width: 320px; }
+  #errBox {
+    display: none; position: fixed; left: 8px; right: 8px; top: 8px; z-index: 20;
+    background: rgba(120,30,20,0.92); color: #fff; padding: 10px 12px; border-radius: 10px;
+    font: 12px/1.5 -apple-system, "PingFang SC", sans-serif; white-space: pre-wrap; word-break: break-all;
+  }
+</style>
+</head>
+<body>
+<div id="bootHint">
+  <b>猫在家</b>
+  <p>如果一直停在这一页，说明当前的打开方式没有运行网页脚本。</p>
+  <p>请用 Safari 或 Chrome 浏览器打开这个文件。手机上的「文件预览」和聊天软件自带的预览不会运行游戏。</p>
+</div>
+<canvas id="cv"></canvas>
+<input id="nameInput" type="text" maxlength="8" autocomplete="off" spellcheck="false" aria-label="猫咪名字">
+<input id="fileInput" type="file" accept=".json,application/json" style="display:none">
+<div id="errBox"></div>
+<script>
+window.addEventListener('error', function (e) {
+  try {
+    var box = document.getElementById('errBox');
+    if (!box) return;
+    box.style.display = 'block';
+    box.textContent = '出错了：' + (e.message || e.error || '未知错误') + (e.lineno ? '（第 ' + e.lineno + ' 行）' : '');
+  } catch (err) {}
+});
+(() => {
+'use strict';
+
+/* ============================================================
+   猫在家 · 实时陪伴型养猫（单文件，无外部依赖）
+   时间全部按系统时钟：长大、变老、离家、归来都以现实时间计算
+   模块：DATA / 工具 / SAVE / AUDIO / 规则(时间·缺席·寿命) / 模拟 / 绘制 / 输入 / 主循环
+   ============================================================ */
+
+/* ===================== 1. DATA ===================== */
+const TAU = Math.PI * 2;
+const SEC = 1000, MIN = 60000, HOUR = 3600000, DAY = 86400000;
+const SAVE_KEY = 'catgame.save.v1';
+const MAX_CATS = 3;
+const LEAVE_DAYS = 30;      // 超过 30 天不出现：离家出走
+const GONE_DAYS = 90;       // 超过 90 天不出现：永不再回来
+const RETURN_MIN_D = 2, RETURN_MAX_D = 6;   // 离家后 2–6 天内某次打开会发现它回来了
+const LIFE_MIN_Y = 19, LIFE_MAX_Y = 21;     // 大约二十岁
+const BOWL_MAX = 3;
+const FONT = '-apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif';
+const INK = '#4B3A2E', SUB = '#8E7C6B';
+const PANEL_BG = 'rgba(255,251,244,0.92)', PANEL_BD = 'rgba(150,120,90,0.28)';
+
+// 八种猫：毛色画法由 coat / base / belly / shade / stripe / eye / fluffy / size 等参数驱动
+const BREEDS = [
+  { id: 'persian', name: '波斯猫', tag: '纯白长毛 · 蓝眼睛 · 最懒', coat: 'solid', size: 1.0,
+    base: '#F6F3EC', belly: '#FFFFFF', shade: '#E2DBCF', stripe: null, eye: '#5E93DE', fluffy: 1.1, flat: true, ruff: true },
+  { id: 'black', name: '纯黑猫', tag: '通体乌黑 · 聪明敏感', coat: 'solid', size: 0.98,
+    base: '#27272F', belly: '#2B2B34', shade: '#1B1B22', stripe: null, eye: '#E0B33C', fluffy: 0.15 },
+  { id: 'tuxedo', name: '乌云踏雪', tag: '黑身白爪 · 乖巧', coat: 'tuxedo', size: 0.98,
+    base: '#26262E', belly: '#F5F2EC', shade: '#1A1A20', stripe: null, eye: '#E0B33C', fluffy: 0.15 },
+  { id: 'tabby_brown', name: '褐色狸花', tag: '褐底黑纹 · 独立', coat: 'tabby', size: 0.98,
+    base: '#A08664', belly: '#E0D2BA', shade: '#7C6547', stripe: '#483929', eye: '#A6BA4E', fluffy: 0.1 },
+  { id: 'tabby_yellow', name: '黄狸花', tag: '黄底深纹 · 独立', coat: 'tabby', size: 0.98,
+    base: '#DDB268', belly: '#F5E2BE', shade: '#B98F4A', stripe: '#7E5A2A', eye: '#A6BA4E', fluffy: 0.1 },
+  { id: 'orange', name: '橘猫', tag: '橘黄虎纹 · 最粘人', coat: 'tabby', size: 1.05,
+    base: '#E7873F', belly: '#F8E3C4', shade: '#C4662A', stripe: '#B8551E', eye: '#E3B13F', fluffy: 0.25 },
+  { id: 'siberian', name: '西伯利亚森林猫', tag: '长毛大尾 · 绿眼 · 沉稳', coat: 'tabby', size: 1.24,
+    base: '#B58A5E', belly: '#F0E4CD', shade: '#8E6A46', stripe: '#6C4B2E', eye: '#74AC5E', fluffy: 1.3, ruff: true, shag: true },
+  { id: 'blue', name: '蓝猫', tag: '蓝灰被毛 · 娇气', coat: 'solid', size: 1.03,
+    base: '#7A8592', belly: '#929DAA', shade: '#636E7A', stripe: null, eye: '#DE9140', fluffy: 0.5 },
+];
+const BREED_BY_ID = {};
+for (const b of BREEDS) BREED_BY_ID[b.id] = b;
+
+// 各花色的性格参数（trait 显示用；affGrow 好感增速；moodMul 心情衰减；fullMul 饱食衰减；其余为行为倾向）
+const TRAITS = {
+  persian:      { trait: '最懒',   affGrow: 1.25, moodMul: 0.85, fullMul: 1.0, sleepMul: 1.8,  speedMul: 0.74, petMood: 4,   playMood: 14, playDur: 6,  litterSens: 0.6, hungerSens: 0.8 },
+  black:        { trait: '聪明敏感', affGrow: 0.7, moodMul: 1.15, fullMul: 1.0, sleepMul: 1.0,  speedMul: 1.1,  petMood: 3.2, playMood: 30, playDur: 10, litterSens: 1.8, hungerSens: 1.5 },
+  tuxedo:       { trait: '乖巧',   affGrow: 1.25, moodMul: 1.0,  fullMul: 1.0, sleepMul: 1.0,  speedMul: 1.0,  petMood: 4,   playMood: 25, playDur: 9,  litterSens: 1.0, hungerSens: 1.0 },
+  tabby_brown:  { trait: '独立',   affGrow: 0.7,  moodMul: 0.85, fullMul: 1.0, sleepMul: 1.0,  speedMul: 1.0,  petMood: 3,   playMood: 18, playDur: 8,  litterSens: 1.0, hungerSens: 1.0 },
+  tabby_yellow: { trait: '独立',   affGrow: 0.7,  moodMul: 0.85, fullMul: 1.0, sleepMul: 1.0,  speedMul: 1.0,  petMood: 3,   playMood: 18, playDur: 8,  litterSens: 1.0, hungerSens: 1.0 },
+  orange:       { trait: '最粘人', affGrow: 1.6,  moodMul: 1.3,  fullMul: 1.0, sleepMul: 0.95, speedMul: 0.96, petMood: 7,   playMood: 25, playDur: 10, litterSens: 1.0, hungerSens: 1.1 },
+  siberian:     { trait: '沉稳',   affGrow: 1.0,  moodMul: 0.65, fullMul: 1.0, sleepMul: 1.1,  speedMul: 1.02, petMood: 4,   playMood: 22, playDur: 9,  litterSens: 0.9, hungerSens: 0.7 },
+  blue:         { trait: '娇气',   affGrow: 1.25, moodMul: 1.0,  fullMul: 1.5, sleepMul: 1.05, speedMul: 0.95, petMood: 4.5, playMood: 24, playDur: 9,  litterSens: 1.1, hungerSens: 1.5 },
+};
+// 好感度：初始约 5，每天通过互动缓慢增长（每只猫每天有上限：4 × affGrow）
+const CARE = { petAff: 0.8, playAff: 2.0, eatAff: 0.4, affCapBase: 4, escapeLoss: 8 };
+function traitOf(cat) { return TRAITS[cat.breed] || TRAITS.orange; }
+function affLevel(v) {
+  if (v >= 75) return '挚爱';
+  if (v >= 50) return '依赖';
+  if (v >= 25) return '亲近';
+  if (v >= 10) return '眼熟';
+  return '陌生';
+}
+
+// 成长阶段（按到家后的天数）
+const STAGES = [
+  { id: 'kitten', name: '幼猫', maxDays: 182.6, scale: 0.62 },
+  { id: 'teen', name: '少年猫', maxDays: 547.5, scale: 0.80 },
+  { id: 'adult', name: '成年猫', maxDays: 2555, scale: 1.00 },
+  { id: 'middle', name: '中年猫', maxDays: 4380, scale: 1.00 },
+  { id: 'elder', name: '老年猫', maxDays: 6205, scale: 0.97 },
+  { id: 'senior', name: '高龄猫', maxDays: Infinity, scale: 0.94 },
+];
+const NAMES = ['汤圆', '年糕', '芝麻', '豆包', '团子', '布丁', '奶糖', '栗子', '土豆', '可乐', '麻薯', '花卷', '小米', '糯米', '阿福', '元宝', '煤球', '雪球', '馒头', '橘子'];
+
+/* ===================== 2. 工具 ===================== */
+const rand = (a, b) => a + Math.random() * (b - a);
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const lerp = (a, b, t) => a + (b - a) * t;
+const mixc = (a, b, t) => [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)];
+const rgba = (c, a = 1) => `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${a})`;
+function pad2(n) { return n < 10 ? '0' + n : '' + n; }
+function todayStr() {
+  const d = new Date();
+  return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+}
+function fmtDate(ms) {
+  const d = new Date(ms);
+  return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+}
+function fmtMD(ms) {
+  const d = new Date(ms);
+  return pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+}
+function fmtAge(ms) {
+  const d = Math.max(0, ms) / DAY;
+  if (d < 1) return '今天到家';
+  if (d < 60) return Math.floor(d) + ' 天';
+  const months = Math.floor(d / 30.44);
+  if (months < 12) return months + ' 个月';
+  const y = Math.floor(months / 12), m = months % 12;
+  return y + ' 岁' + (m > 0 ? ' ' + m + ' 个月' : '');
+}
+function fmtLifespan(ms) {
+  const d = Math.max(0, ms) / DAY;
+  const y = Math.floor(d / 365.25), m = Math.floor((d - y * 365.25) / 30.44);
+  if (y <= 0) return m + ' 个月';
+  return y + ' 年' + (m > 0 ? ' ' + m + ' 个月' : '');
+}
+function randomName() { return NAMES[Math.floor(Math.random() * NAMES.length)]; }
+/* ---- 响应式：手机竖屏（窄屏）缩小房间物件、家具与猫的尺寸，窗口按可用宽度换行 ---- */
+function isNarrow() { return VW < 720; }
+function roomK() { return clamp(VW / 1100, 0.5, 1); }     // 家具缩放（桌面 1，手机约 0.5）
+function catK() { return clamp(VW / 900, 0.62, 1); }      // 猫的额外缩放（桌面 1，手机 0.62）
+function band() {                                         // 猫在地板上活动的 y 范围
+  const rk = roomK();
+  return { top: floorY + 100 * rk, bottom: VH - (isNarrow() ? 156 : 190) };
+}
+// 按像素宽度折行（中文逐字折）
+function wrapLines(str, maxW, size, weight) {
+  ctx.font = `${weight || 500} ${size}px ${FONT}`;
+  const out = [];
+  const noStart = '。，、；：！？）》」』”’…·.,;:!?)';   // 不让标点落在行首
+  const noEnd = '（《「『“‘([{';                          // 不让开引号/括号落在行尾
+  let cur = '';
+  for (const ch of String(str)) {
+    if (cur && ctx.measureText(cur + ch).width > maxW && !noStart.includes(ch)) {
+      let carry = '';
+      while (cur.length > 1 && noEnd.includes(cur[cur.length - 1])) { carry = cur[cur.length - 1] + carry; cur = cur.slice(0, -1); }
+      out.push(cur); cur = carry + ch;
+    } else cur += ch;
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
+/* ===================== 3. SAVE ===================== */
+let save = null;
+let saveDirty = false;
+let persistAt = 0;
+
+// 每日观察记录：当天在页面里看到的作息/互动（用来写第二天的小记和日常小事）
+function freshObs(day) {
+  return { day, cats: {}, flags: {} };
+}
+function defaultSave(now) {
+  return {
+    v: 2, started: false, lastSeen: now, cats: [], bowl: 0, litter: 20,
+    memories: [], log: [], muted: false, selected: null, nextId: 1,
+    obs: freshObs(fmtDate(now)),
+  };
+}
+function num(v, min, max, def) {
+  return (typeof v === 'number' && isFinite(v)) ? clamp(v, min, max) : def;
+}
+function normalizeSave(o, now) {
+  if (!o || typeof o !== 'object' || !Array.isArray(o.cats)) return null;
+  const newVer = typeof o.v === 'number' && o.v >= 2;   // v1 的“亲密”是 20 起步，v2 改成“好感”5 起步
+  const s = defaultSave(now);
+  s.started = !!o.started || o.cats.length > 0 || (Array.isArray(o.memories) && o.memories.length > 0);
+  if (typeof o.lastSeen === 'number' && isFinite(o.lastSeen) && o.lastSeen > 0) s.lastSeen = o.lastSeen;
+  s.bowl = Math.round(num(o.bowl, 0, BOWL_MAX, 0));
+  s.litter = num(o.litter, 0, 100, 20);
+  s.muted = !!o.muted;
+  s.nextId = Math.max(1, Math.round(num(o.nextId, 1, 1e9, 1)));
+  s.selected = typeof o.selected === 'string' ? o.selected : null;
+  // 观察记录
+  if (o.obs && typeof o.obs === 'object' && typeof o.obs.day === 'string') {
+    s.obs = freshObs(o.obs.day.slice(0, 10));
+    if (o.obs.cats && typeof o.obs.cats === 'object') {
+      for (const id of Object.keys(o.obs.cats)) {
+        const c2 = o.obs.cats[id];
+        if (!c2 || typeof c2 !== 'object' || id.length > 24) continue;
+        s.obs.cats[id] = {
+          sleep: num(c2.sleep, 0, 1e7, 0), awake: num(c2.awake, 0, 1e7, 0),
+          play: Math.round(num(c2.play, 0, 1e6, 0)), pets: Math.round(num(c2.pets, 0, 1e6, 0)),
+          sunny: num(c2.sunny, 0, 1e7, 0),
+        };
+      }
+    }
+    if (o.obs.flags && typeof o.obs.flags === 'object') {
+      for (const k of Object.keys(o.obs.flags)) if (k.length < 48) s.obs.flags[k] = true;
+    }
+  }
+  // 猫
+  for (const c of o.cats) {
+    if (!c || typeof c !== 'object' || s.cats.length >= MAX_CATS) continue;
+    if (typeof c.bornAt !== 'number' || !isFinite(c.bornAt) || c.bornAt <= 0) continue;
+    const breed = BREED_BY_ID[c.breed] ? c.breed : 'orange';
+    const name = (typeof c.name === 'string' && c.name.trim()) ? c.name.trim().slice(0, 8) : '小猫';
+    const status = (c.status === 'home' || c.status === 'left') ? c.status : (c.status === 'gone' || c.status === 'passed' ? c.status : 'home');
+    let bondV = num(c.bond, 0, 100, 5);
+    if (!newVer && typeof c.bond === 'number') bondV = clamp(bondV * 0.25, 0, 100);
+    const cat = {
+      id: (typeof c.id === 'string' && c.id) ? c.id : ('c' + (s.nextId++)),
+      name, breed, bornAt: Math.min(c.bornAt, now + DAY),
+      stageIdx: Math.max(0, Math.min(5, Math.round(num(c.stageIdx, 0, 5, 0)))),
+      lifespanMs: num(c.lifespanMs, LIFE_MIN_Y * 365.25 * DAY, LIFE_MAX_Y * 365.25 * DAY, Math.round(rand(LIFE_MIN_Y, LIFE_MAX_Y) * 365.25 * DAY)),
+      full: num(c.full, 0, 100, 80), mood: num(c.mood, 0, 100, 85), bond: bondV,
+      status, endAt: null, left: null,
+    };
+    if (status === 'left') {
+      const L = c.left && typeof c.left === 'object' ? c.left : null;
+      if (L && typeof L.roll === 'boolean' && typeof L.returnAt === 'number' && isFinite(L.returnAt)) {
+        cat.left = { roll: L.roll, returnAt: L.returnAt, seen: !!L.seen };
+      } else {
+        cat.left = { roll: Math.random() < 0.5, returnAt: s.lastSeen + LEAVE_DAYS * DAY + rand(RETURN_MIN_D, RETURN_MAX_D) * DAY, seen: true };
+      }
+    }
+    if (status === 'gone' || status === 'passed') {
+      cat.endAt = num(c.endAt, 0, now + DAY, now);
+    }
+    s.cats.push(cat);
+  }
+  // 回忆簿
+  if (Array.isArray(o.memories)) {
+    for (const m of o.memories.slice(-100)) {
+      if (!m || typeof m !== 'object') continue;
+      s.memories.push({
+        name: (typeof m.name === 'string' && m.name.trim()) ? m.name.trim().slice(0, 8) : '小猫',
+        breed: BREED_BY_ID[m.breed] ? m.breed : 'orange',
+        bornAt: num(m.bornAt, 0, now + DAY, now),
+        endedAt: num(m.endedAt, 0, now + DAY, now),
+        endType: m.endType === 'passed' ? 'passed' : 'gone',
+      });
+    }
+  }
+  // 大事记 + 生活小记（k: 'major' | 'life'）
+  if (Array.isArray(o.log)) {
+    for (const l of o.log.slice(-200)) {
+      if (!l || typeof l !== 'object' || typeof l.text !== 'string') continue;
+      s.log.push({ t: num(l.t, 0, now + DAY, now), text: l.text.slice(0, 80), k: l.k === 'life' ? 'life' : 'major' });
+    }
+  }
+  if (s.selected && !s.cats.some(c => c.id === s.selected)) s.selected = null;
+  return s;
+}
+function loadSave() {
+  const now = Date.now();
+  let sv = null;
+  try { const raw = localStorage.getItem(SAVE_KEY); if (raw) sv = normalizeSave(JSON.parse(raw), now); } catch (e) {}
+  if (!sv) { try { const raw = localStorage.getItem(SAVE_KEY + '.bak'); if (raw) sv = normalizeSave(JSON.parse(raw), now); } catch (e) {} }
+  if (!sv) sv = defaultSave(now);
+  return sv;
+}
+function persist(force) {
+  const now = Date.now();
+  if (!force && now - persistAt < 400) return;
+  persistAt = now;
+  try {
+    const s = JSON.stringify(save);
+    const old = localStorage.getItem(SAVE_KEY);
+    if (old) localStorage.setItem(SAVE_KEY + '.bak', old);
+    localStorage.setItem(SAVE_KEY, s);
+  } catch (e) { /* 存不了就只留内存 */ }
+}
+function exportSave() {
+  try {
+    const blob = new Blob([JSON.stringify(save)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    const d = new Date();
+    a.download = '猫在家-备份-' + d.getFullYear() + pad2(d.getMonth() + 1) + pad2(d.getDate()) + '.json';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => { try { URL.revokeObjectURL(a.href); } catch (e) {} }, 4000);
+    toast('已导出备份文件，收好它');
+  } catch (e) { toast('导出失败'); }
+}
+
+/* ===================== 4. AUDIO（WebAudio 合成） ===================== */
+const au = { ctx: null, master: null, noise: null, muted: false };
+function auInit() {
+  if (au.ctx) { if (au.ctx.state === 'suspended') au.ctx.resume().catch(() => {}); return au.ctx; }
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return null;
+  try {
+    const c = new AC();
+    au.ctx = c;
+    au.master = c.createGain();
+    au.master.gain.value = au.muted ? 0 : 0.8;
+    au.master.connect(c.destination);
+    if (c.state === 'suspended') c.resume().catch(() => {});
+  } catch (e) { au.ctx = null; }
+  return au.ctx;
+}
+function auNoiseBuf() {
+  if (au.noise || !au.ctx) return au.noise;
+  const c = au.ctx, sr = c.sampleRate, n = sr * 2;
+  const buf = c.createBuffer(1, n, sr);
+  const d = buf.getChannelData(0);
+  for (let i = 0; i < n; i++) d[i] = Math.random() * 2 - 1;
+  au.noise = buf;
+  return buf;
+}
+function auTone(o) {
+  const c = au.ctx; if (!c || au.muted) return;
+  const t = c.currentTime + (o.delay || 0);
+  const osc = c.createOscillator();
+  osc.type = o.type || 'sine';
+  osc.frequency.setValueAtTime(o.freq, t);
+  if (o.freqEnd && o.freqEnd !== o.freq) osc.frequency.exponentialRampToValueAtTime(Math.max(20, o.freqEnd), t + o.dur);
+  const g = c.createGain();
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(Math.max(0.0002, o.peak), t + (o.attack || 0.008));
+  g.gain.exponentialRampToValueAtTime(0.0001, t + o.dur);
+  osc.connect(g); g.connect(au.master);
+  osc.start(t); osc.stop(t + o.dur + 0.05);
+}
+function auNoise(o) {
+  const c = au.ctx; if (!c || au.muted) return;
+  const buf = auNoiseBuf(); if (!buf) return;
+  const t = c.currentTime + (o.delay || 0);
+  const src = c.createBufferSource(); src.buffer = buf;
+  const f = c.createBiquadFilter();
+  f.type = o.type || 'bandpass'; f.Q.value = o.q || 1;
+  f.frequency.setValueAtTime(o.freq, t);
+  if (o.freqEnd && o.freqEnd !== o.freq) f.frequency.exponentialRampToValueAtTime(Math.max(20, o.freqEnd), t + o.dur);
+  const g = c.createGain();
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(Math.max(0.0002, o.peak), t + (o.attack || 0.01));
+  g.gain.exponentialRampToValueAtTime(0.0001, t + o.dur);
+  src.connect(f); f.connect(g); g.connect(au.master);
+  src.start(t, Math.random()); src.stop(t + o.dur + 0.05);
+}
+function sfxUi() { auTone({ type: 'triangle', freq: 740, freqEnd: 540, dur: 0.06, peak: 0.09, attack: 0.004 }); }
+function sfxPop() { auTone({ type: 'sine', freq: 660, freqEnd: 990, dur: 0.09, peak: 0.14, attack: 0.006 }); }
+function sfxMeow() {
+  auTone({ type: 'triangle', freq: 560, freqEnd: 860, dur: 0.16, peak: 0.15, attack: 0.03 });
+  auTone({ type: 'triangle', freq: 860, freqEnd: 540, dur: 0.24, peak: 0.13, delay: 0.15, attack: 0.02 });
+}
+function sfxPurr() {
+  const c = au.ctx; if (!c || au.muted) return;
+  const buf = auNoiseBuf(); if (!buf) return;
+  const t = c.currentTime;
+  const src = c.createBufferSource(); src.buffer = buf; src.loop = true;
+  const lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 170; lp.Q.value = 0.6;
+  const am = c.createGain(); am.gain.value = 0.16;
+  const lfo = c.createOscillator(); lfo.frequency.value = 24;
+  const lfoG = c.createGain(); lfoG.gain.value = 0.11;
+  lfo.connect(lfoG); lfoG.connect(am.gain);
+  const env = c.createGain();
+  env.gain.setValueAtTime(0.0001, t);
+  env.gain.exponentialRampToValueAtTime(0.9, t + 0.1);
+  env.gain.setValueAtTime(0.9, t + 0.95);
+  env.gain.exponentialRampToValueAtTime(0.0001, t + 1.3);
+  src.connect(lp); lp.connect(am); am.connect(env); env.connect(au.master);
+  src.start(t, Math.random()); lfo.start(t);
+  src.stop(t + 1.4); lfo.stop(t + 1.4);
+}
+function sfxCrunch() {
+  for (let i = 0; i < 4; i++) auNoise({ type: 'bandpass', freq: 1900 - i * 150, q: 2.2, dur: 0.05, peak: 0.12, delay: i * 0.11 });
+}
+function sfxBell() {
+  auTone({ type: 'sine', freq: 2093, dur: 0.28, peak: 0.07, attack: 0.003 });
+  auTone({ type: 'sine', freq: 2637, dur: 0.34, peak: 0.06, attack: 0.003, delay: 0.12 });
+}
+function sfxPour() { auNoise({ type: 'bandpass', freq: 1400, freqEnd: 700, q: 1.4, dur: 0.22, peak: 0.12 }); }
+function sfxScoop() {
+  auNoise({ type: 'bandpass', freq: 950, freqEnd: 380, q: 1.2, dur: 0.26, peak: 0.15, attack: 0.03 });
+  auNoise({ type: 'bandpass', freq: 1300, freqEnd: 500, q: 1.4, dur: 0.2, peak: 0.1, delay: 0.22, attack: 0.03 });
+}
+function sfxChime() {
+  [523, 659, 784].forEach((f, i) => auTone({ type: 'sine', freq: f, dur: 0.5, peak: 0.1, delay: i * 0.11, attack: 0.01 }));
+}
+function sfxSoft() {
+  auTone({ type: 'sine', freq: 392, dur: 0.6, peak: 0.08, attack: 0.04 });
+  auTone({ type: 'sine', freq: 294, dur: 0.8, peak: 0.07, delay: 0.25, attack: 0.04 });
+}
+function toggleMute() {
+  au.muted = !au.muted;
+  save.muted = au.muted;
+  if (auInit() && au.master) {
+    const now = au.ctx.currentTime;
+    au.master.gain.cancelScheduledValues(now);
+    au.master.gain.setTargetAtTime(au.muted ? 0 : 0.8, now, 0.04);
+  }
+  if (!au.muted) sfxUi();
+  persist(true);
+}
+
+/* ===================== 5. 状态 ===================== */
+const canvas = document.getElementById('cv');
+const ctx = canvas.getContext('2d');
+const nameInput = document.getElementById('nameInput');
+const fileInput = document.getElementById('fileInput');
+let VW = 0, VH = 0, DPR = 1, floorY = 0;
+
+const state = {
+  modal: '',              // '' | 'adopt' | 'report' | 'memory' | 'backup' | 'importConfirm'
+  adopt: { breed: 'orange', first: false },
+  report: null,           // { title, rows }
+  pendingReports: [],
+  pendingImport: null,
+  selected: null,
+  toast: { text: '', t: 0 },
+  now: Date.now(), lastSim: Date.now(), tick1s: 0, saveTimer: 0,
+  play: null,             // 逗猫棒 { catId, until }
+  ball: null,             // 小球 { catId, until, x, y, vx, vy, rot, hitAt }
+  wrestle: null,          // 两只猫打闹 { a, b, mx, my, until }
+  lastWrestle: 0,
+  time: 0,
+  forceHour: null,        // 调试用：强制时段（平时为 null，按真实时间）
+  mouse: { x: -1, y: -1 },
+};
+let rt = {};              // 每只猫的实时状态（不存档）
+const hits = [];
+const particles = [];
+let lastPurr = 0;
+const stars = (() => { const a = []; for (let i = 0; i < 26; i++) a.push({ x: 0.06 + Math.random() * 0.88, y: 0.06 + Math.random() * 0.55, r: 0.6 + Math.random() * 1.1, ph: Math.random() * TAU }); return a; })();
+
+/* ===================== 6. 规则：年龄 / 阶段 / 需求 / 缺席 / 寿命 ===================== */
+function homeCats() { return save.cats.filter(c => c.status === 'home'); }
+function selectedCat() { return save.cats.find(c => c.id === state.selected && c.status === 'home') || null; }
+function stageOf(ageMs) {
+  const d = Math.max(0, ageMs) / DAY;
+  for (const s of STAGES) if (d < s.maxDays) return s;
+  return STAGES[STAGES.length - 1];
+}
+function whiteAmtOf(ageMs) {
+  const d = ageMs / DAY;
+  return clamp((d - 4380) / 2600, 0, 0.75);
+}
+// 猫的绘制比例：阶段体型 × 花色基础体型（西伯利亚森林猫明显更大）
+function catScale(cat, now) {
+  return stageOf(now - cat.bornAt).scale * 1.16 * catK() * (BREED_BY_ID[cat.breed].size || 1);
+}
+function addLog(sv, t, text, kind) {
+  sv.log.push({ t, text, k: kind === 'life' ? 'life' : 'major' });
+  if (sv.log.length > 200) sv.log.splice(0, sv.log.length - 200);
+}
+// 当前小时（调试可用 state.forceHour 覆盖）
+function curHour() {
+  return state.forceHour != null ? Math.floor(state.forceHour) % 24 : new Date(state.now).getHours();
+}
+/* ---------- 生活小记：每天的小事、日常观察与昨日小结 ---------- */
+const GREET_LINES = {
+  dawn: ['清早的光线正好，{name} 伸了个大懒腰，开始巡视家里。', '一早起来，{name} 已经蹲在窗边等日出了。'],
+  day: ['今天天气很好，{name} 在地板上晒着太阳，摊成了一张猫饼。', '阳光不错，{name} 眯着眼睛在窗边打盹。', '天气很好，{name} 的毛被太阳晒得暖烘烘的。'],
+  dusk: ['傍晚的光斜斜照进屋里，{name} 追着自己的影子玩。', '黄昏了，{name} 趴在窗边看天色一点点暗下来。'],
+  night: ['夜里安安静静的，{name} 的眼睛在黑暗里亮亮的。', '夜深了，{name} 还精神着，大概又在盘算半夜跑酷。'],
+};
+const PAIR_LINES = ['家里的猫都还好，{a} 和 {b} 挤在一起，谁也不让谁。', '今天也一样，{a} 走到哪，{b} 就跟到哪。'];
+function lifeLog(text) {
+  addLog(save, state.now, text, 'life');
+  saveDirty = true;
+}
+function obsFor(cat) {
+  if (!save.obs || typeof save.obs !== 'object') save.obs = freshObs(todayStr());
+  if (!save.obs.cats) save.obs.cats = {};
+  if (!save.obs.flags) save.obs.flags = {};
+  if (!save.obs.cats[cat.id]) save.obs.cats[cat.id] = { sleep: 0, awake: 0, play: 0, pets: 0, sunny: 0 };
+  return save.obs.cats[cat.id];
+}
+function onceToday(key) {
+  if (!save.obs.flags) save.obs.flags = {};
+  if (save.obs.flags[key]) return false;
+  save.obs.flags[key] = true;
+  return true;
+}
+// 昨日的观察写成一两句小结（只在页面开着、看到过一段作息时才有）
+function digestObs(obs, now) {
+  if (!obs || typeof obs !== 'object' || typeof obs.day !== 'string') return;
+  const y = new Date(now);
+  y.setDate(y.getDate() - 1);
+  const yesterday = y.getFullYear() + '-' + pad2(y.getMonth() + 1) + '-' + pad2(y.getDate());
+  if (obs.day !== yesterday) return;   // 只给“昨天”的观察写小结，隔了几天就不提了
+  let written = 0;
+  for (const c of homeCats()) {
+    if (written >= 2) break;
+    const s = obs.cats && obs.cats[c.id];
+    if (!s) continue;
+    const span = s.sleep + s.awake;
+    if (span < 180) continue;
+    let text = '';
+    if (s.sleep > s.awake * 1.8 && s.sleep > 120) text = '昨天 ' + c.name + ' 几乎睡了一整天，只在饭点醒了几回。';
+    else if (s.play >= 3) text = '昨天 ' + c.name + ' 玩得可疯了，晚上倒头就睡。';
+    else if (s.sunny > 60) text = '昨天阳光不错，' + c.name + ' 在光斑里赖了很久。';
+    else if (s.pets >= 8) text = '昨天 ' + c.name + ' 被摸得心满意足，走哪跟哪。';
+    if (text) { addLog(save, now, text, 'life'); written++; }
+  }
+}
+function dayGreeting(now) {
+  const homes = homeCats();
+  if (!homes.length) return;
+  const h = curHour();
+  const key = h >= 5 && h < 9 ? 'dawn' : h >= 9 && h < 17 ? 'day' : h >= 17 && h < 20 ? 'dusk' : 'night';
+  const pool = GREET_LINES[key].slice();
+  if (homes.length >= 2) pool.push(...PAIR_LINES);
+  const tpl = pool[Math.floor(Math.random() * pool.length)];
+  const a = homes[Math.floor(Math.random() * homes.length)];
+  let b = homes[Math.floor(Math.random() * homes.length)];
+  if (b.id === a.id) b = homes[(homes.indexOf(a) + 1) % homes.length];
+  addLog(save, now, tpl.replace(/\{name\}/g, a.name).replace(/\{a\}/g, a.name).replace(/\{b\}/g, b.name), 'life');
+}
+function obsDayCheck(now) {
+  const today = fmtDate(now);
+  if (!save.obs || typeof save.obs !== 'object') { save.obs = freshObs(today); return; }
+  if (save.obs.day === today) return;
+  digestObs(save.obs, now);
+  save.obs = freshObs(today);
+  dayGreeting(now);
+}
+function decaySave(sv, ms) {
+  const days = ms / DAY;
+  if (!(days > 0)) return;
+  let homeCount = 0;
+  for (const c of sv.cats) {
+    if (c.status !== 'home') continue;
+    homeCount++;
+    const T = traitOf(c);
+    c.full = Math.max(0, c.full - 40 * T.fullMul * days);
+    let moodRate = 20 * T.moodMul;
+    if (c.full < 20) moodRate += 25 * T.hungerSens;
+    if (sv.litter > 75) moodRate += 18 * T.litterSens;
+    c.mood = Math.max(15, c.mood - moodRate * days);
+  }
+  if (homeCount > 0) sv.litter = Math.min(100, sv.litter + 9 * days * homeCount);
+  saveDirty = true;
+}
+
+/*
+  按照“主人上次出现的时间”(sv.lastSeen) 与现在(now)推进时间规则：
+  - 寿命：到家满 lifespanMs → passed（在睡梦里离开）
+  - 缺席 30–90 天：离家出走，离开那一刻暗掷 50%；掷中 → 2–6 天内某次回来
+  - 缺席 > 90 天：直接不再回来
+  - touch=true：视为主人此刻出现，最后把 lastSeen 更新为 now
+  返回 events: [{ type, cat, left? }]
+*/
+function applyTime(sv, now, touch) {
+  const events = [];
+  if (typeof sv.lastSeen !== 'number' || !isFinite(sv.lastSeen)) sv.lastSeen = now;
+  let gap = now - sv.lastSeen;
+  if (gap < 0) { gap = 0; sv.lastSeen = now; }        // 时钟回拨：不算缺席
+
+  // 放久的猫粮清掉
+  if (gap > 12 * HOUR) sv.bowl = 0;
+
+  // 1) 寿命
+  for (const c of sv.cats) {
+    if (c.status === 'home' && now - c.bornAt >= c.lifespanMs) {
+      c.status = 'passed'; c.endAt = now; c.left = null;
+      events.push({ type: 'passed', cat: c });
+    }
+  }
+  // 2) 在家 → 离家
+  for (const c of sv.cats) {
+    if (c.status !== 'home') continue;
+    if (gap > GONE_DAYS * DAY) {
+      c.status = 'gone'; c.endAt = now; c.left = null;
+      events.push({ type: 'gone', cat: c, left: false });
+    } else if (gap > LEAVE_DAYS * DAY) {
+      const leftAt = sv.lastSeen + LEAVE_DAYS * DAY;
+      c.status = 'left';
+      c.left = { roll: Math.random() < 0.5, returnAt: leftAt + rand(RETURN_MIN_D, RETURN_MAX_D) * DAY, seen: false };
+      addLog(sv, now, c.name + ' 离家出走了');
+    }
+  }
+  // 3) 离家中 → 回来 / 不再回来 / 还在外面
+  for (const c of sv.cats) {
+    if (c.status !== 'left' || !c.left) continue;
+    const L = c.left;
+    if (gap > GONE_DAYS * DAY) {
+      c.status = 'gone'; c.endAt = now; c.left = null;
+      events.push({ type: 'gone', cat: c, left: true });
+    } else if (L.roll && now >= L.returnAt) {
+      c.status = 'home'; c.left = null;
+      c.full = 30;                 // 瘦了一点
+      c.mood = 48;                 // 惊魂未定
+      c.bond = Math.max(0, c.bond - CARE.escapeLoss);
+      addLog(sv, now, c.name + ' 回来了');
+      events.push({ type: 'back', cat: c });
+    } else if (!L.roll && L.seen) {
+      c.status = 'gone'; c.endAt = now; c.left = null;
+      events.push({ type: 'gone', cat: c, left: true });
+    } else if (!L.seen) {
+      L.seen = true;
+      events.push({ type: 'leftseen', cat: c });
+    } else {
+      events.push({ type: 'stillleft', cat: c });
+    }
+  }
+  // 4) 走失 / 离世的猫记进回忆簿并移出家庭
+  for (let i = sv.cats.length - 1; i >= 0; i--) {
+    const c = sv.cats[i];
+    if (c.status !== 'gone' && c.status !== 'passed') continue;
+    sv.memories.push({ name: c.name, breed: c.breed, bornAt: c.bornAt, endedAt: c.endAt || now, endType: c.status });
+    if (sv.memories.length > 200) sv.memories.shift();
+    addLog(sv, c.endAt || now, c.name + (c.status === 'passed' ? ' 在睡梦里安静地走了' : ' 离开了家，再也没有回来'));
+    sv.cats.splice(i, 1);
+  }
+  if (touch) sv.lastSeen = now;
+  return events;
+}
+
+function checkStages(now, silent) {
+  for (const c of save.cats) {
+    if (c.status !== 'home' && c.status !== 'left') continue;
+    const st = stageOf(now - c.bornAt);
+    const si = STAGES.indexOf(st);
+    if (si > (c.stageIdx | 0)) {
+      c.stageIdx = si;
+      addLog(save, now, c.name + ' 长大了 · 现在是' + st.name);
+      if (!silent) toast(c.name + ' 长大了，现在是「' + st.name + '」');
+      saveDirty = true;
+    }
+  }
+}
+
+function eventRow(ev) {
+  const c = ev.cat, n = c.name;
+  if (ev.type === 'leftseen') return { breed: c.breed, name: n, main: n + ' 离家出走了……', sub: '你有一个多月没回来，它离开了家。也许哪天，它会自己回来。' };
+  if (ev.type === 'stillleft') return { breed: c.breed, name: n, main: n + ' 还没回来', sub: '它还在外面。' };
+  if (ev.type === 'back') return { breed: c.breed, name: n, main: n + ' 回来了！', sub: '它出去流浪了几天，又自己找回来了。瘦了一点，身上还沾着草叶。' };
+  if (ev.type === 'passed') return { breed: c.breed, name: n, main: n + ' 在睡梦里安静地走了', sub: '它陪你走过了 ' + fmtLifespan((c.endAt || state.now) - c.bornAt) + '。谢谢你。' };
+  if (ev.left) return { breed: c.breed, name: n, main: n + ' 没有再回来', sub: '它离家出走以后，再也没有回来。' };
+  return { breed: c.breed, name: n, main: n + ' 不会回来了', sub: '你离开了太久，它已经不在家里等你了。' };
+}
+function handleEvents(ev) {
+  if (!ev || !ev.length) return;
+  if (ev.every(e => e.type === 'stillleft')) {
+    toast(ev.map(e => e.cat.name).join('、') + ' 还没回来');
+    return;
+  }
+  state.pendingReports.push(ev);
+}
+function showReport(ev) {
+  const rows = ev.map(eventRow);
+  const hasEnd = ev.some(e => e.type === 'gone' || e.type === 'passed');
+  const hasBack = ev.some(e => e.type === 'back');
+  let title = '你不在的这些天';
+  if (hasEnd) title = '离别';
+  else if (hasBack) title = '它回来了';
+  state.report = { title, rows };
+  state.modal = 'report';
+  if (hasEnd) sfxSoft(); else if (hasBack) { sfxChime(); sfxMeow(); } else sfxChime();
+}
+
+/* ===================== 7. 实时模拟 ===================== */
+function roomGeom() {
+  const rk = roomK();
+  const treeBaseY = floorY + 78 * rk;
+  // 两层平台之间留出一整只猫的高度，免得下层猫的头挡住上层
+  const treeTopOff = Math.max(250, Math.min(312, floorY - 96)) * rk;
+  const treeMidOff = Math.round(treeTopOff * 0.38);
+  return {
+    bed: { x: VW * 0.15, y: floorY + 104 * rk },
+    bowl: { x: VW * 0.60, y: floorY + 132 * rk },
+    litter: { x: VW * 0.86, y: floorY + 122 * rk },
+    rug: { x: VW * 0.42, y: floorY + 188 * rk, rx: Math.min(320, VW * (VW < 720 ? 0.33 : 0.21)), ry: 58 * rk },
+    tree: { x: VW * 0.355, baseY: treeBaseY, yMid: treeBaseY - treeMidOff, yTop: treeBaseY - treeTopOff },
+    sun: { x0: VW * 0.53, x1: VW * 0.83, y0: floorY + 70 * rk, y1: floorY + 262 * rk },
+  };
+}
+function createRuntime(cat) {
+  const bd = band();
+  rt[cat.id] = {
+    x: rand(VW * 0.44, VW * 0.66), y: rand(bd.top + 30 * roomK(), bd.bottom - 10),
+    dir: 1, pose: 'sit', poseT: 0, poseDur: 0, thenPose: null, tx: 0, ty: 0,
+    thinkIn: rand(1.5, 4), blinkIn: rand(1.5, 5), blinkT: 0,
+    playCd: 0, ballCd: 0, petCd: 0, affDay: '', affGain: 0, zzzT: rand(0.4, 1.2),
+    treeCd: 0, onTree: false, zoomUntil: 0, zoomY: 0, watch: 0, beg: 0,
+  };
+  nudgeApart(cat, rt[cat.id]);
+}
+// 好感度增长：每只猫每天最多涨 4 × affGrow 点（分次累加，四舍五入显示）
+function addAff(c, R, pts, now) {
+  const T = traitOf(c);
+  const day = todayStr();
+  if (R.affDay !== day) { R.affDay = day; R.affGain = 0; }
+  const cap = CARE.affCapBase * T.affGrow;
+  const gain = Math.min(pts, Math.max(0, cap - R.affGain));
+  if (gain <= 0) return;
+  R.affGain += gain;
+  c.bond = Math.min(100, c.bond + gain);
+  saveDirty = true;
+}
+function initRuntime() {
+  rt = {};
+  ensureRuntime();
+}
+// 让运行时状态和存档里的猫保持一致（回来的猫补上，走掉/离开的猫移除）
+function ensureRuntime() {
+  for (const id of Object.keys(rt)) {
+    if (!save.cats.some(c => c.id === id && c.status === 'home')) delete rt[id];
+  }
+  for (const c of save.cats) {
+    if (c.status === 'home' && !rt[c.id]) createRuntime(c);
+  }
+  if (state.selected && !selectedCat()) state.selected = homeCats().length ? homeCats()[0].id : null;
+  save.selected = state.selected;
+}
+// 让坐/睡的猫别叠在一起
+function nudgeApart(c, R) {
+  if (R.onTree) return;
+  const ck = catK();
+  for (const o of save.cats) {
+    if (o.id === c.id || o.status !== 'home') continue;
+    const R2 = rt[o.id]; if (!R2 || R2.onTree) continue;
+    if (Math.abs(R.x - R2.x) < 104 * ck && Math.abs(R.y - R2.y) < 70 * ck) {
+      const sgn = R.x >= R2.x ? 1 : -1;
+      R.x = clamp(R2.x + sgn * 112 * ck, VW * 0.12, VW * 0.88);
+    }
+  }
+}
+function startWalk(R, tx, ty, thenPose) {
+  R.tx = tx; R.ty = ty; R.thenPose = thenPose || null;
+  R.pose = 'walk'; R.poseT = 0;
+  R.dir = tx >= R.x ? 1 : -1;
+}
+function chooseNext(c, R, now) {
+  const G = roomGeom();
+  const hour = curHour();
+  const night = hour >= 22 || hour < 6;
+  const nap = hour >= 12 && hour < 15;
+  const st = stageOf(now - c.bornAt);
+  const old = st.id === 'elder' || st.id === 'senior';
+  const kit = st.id === 'kitten';
+  const rk = roomK(), ck = catK(), bd = band();
+  // 在猫爬架上待够了：先跳下来，再决定下一步
+  if (R.onTree) {
+    R.onTree = false;
+    R.x = clamp(G.tree.x + rand(-58, 58) * rk, VW * 0.14, VW * 0.8);
+    R.y = clamp(G.tree.baseY + rand(8, 28) * rk, bd.top, bd.bottom);
+    R.pose = 'sit'; R.poseT = 0; R.thinkIn = rand(0.3, 1);
+    R.treeCd = now + 45000;
+    return;
+  }
+  // 饿了、碗里有粮 → 去吃饭
+  if (save.bowl > 0 && ((c.full < 85 && R.pose !== 'sleep') || c.full < 40)) {
+    const fromLeft = R.x <= G.bowl.x;
+    const off = isNarrow() ? 34 * roomK() + 14 : 46;
+    startWalk(R, G.bowl.x + (fromLeft ? -off : off), G.bowl.y + 4 * rk, 'eat');
+    return;
+  }
+  // 上厕所
+  if (R.pose !== 'sleep' && save.litter < 90 && Math.random() < 0.1) {
+    startWalk(R, G.litter.x + rand(-8, 8) * rk, G.litter.y + 4 * rk, 'litter');
+    return;
+  }
+  // 爬猫爬架
+  if (R.pose !== 'sleep' && now >= (R.treeCd || 0) && Math.random() < 0.16) {
+    const fromLeft = R.x <= G.tree.x;
+    startWalk(R, G.tree.x + (fromLeft ? -16 : 16) * rk, G.tree.baseY + 12 * rk, 'tree');
+    return;
+  }
+  const T = traitOf(c);
+  let sleepW = (night ? 0.72 : nap ? 0.34 : 0.1) + (old ? 0.14 : 0) - (kit ? 0.05 : 0);
+  if (c.breed === 'siberian') sleepW = night ? 0.85 : nap ? 0.5 : 0.12;   // 作息最规律：按点睡、按点起
+  sleepW = clamp(sleepW * T.sleepMul, 0.05, 0.92);
+  const r = Math.random();
+  if (r < sleepW) { R.pose = 'sleep'; R.poseT = 0; R.thinkIn = rand(5, 11); R.zzzT = 0.3; nudgeApart(c, R); return; }
+  if (r < sleepW + (kit ? 0.45 : 0.32)) {
+    let tx = rand(VW * 0.14, VW * 0.82);
+    if (Math.abs(tx - G.litter.x) < 130 * ck) tx -= 165 * ck;
+    if (Math.abs(tx - G.bowl.x) < 84 * ck) tx += 110 * ck;
+    for (const o of save.cats) {
+      if (o.id === c.id || o.status !== 'home') continue;
+      const R2 = rt[o.id];
+      if (R2 && !R2.onTree && Math.abs(tx - R2.x) < 106 * ck) tx += tx >= R2.x ? 106 * ck : -106 * ck;
+    }
+    tx = clamp(tx, VW * 0.12, VW * 0.88);
+    const ty = rand(bd.top, bd.bottom);
+    startWalk(R, tx, ty, null);
+  } else {
+    R.pose = 'sit'; R.poseT = 0; R.thinkIn = rand(2.5, 6.5);
+    nudgeApart(c, R);
+  }
+}
+function onReach(c, R, G) {
+  const then = R.thenPose; R.thenPose = null;
+  if (then === 'eat') {
+    R.dir = G.bowl.x >= R.x ? 1 : -1;
+    if (save.bowl > 0) {
+      save.bowl--;
+      c.full = Math.min(100, c.full + 40);
+      c.mood = Math.min(100, c.mood + 5);
+      addAff(c, R, CARE.eatAff * traitOf(c).affGrow, state.now);
+      sfxCrunch();
+      R.pose = 'eat'; R.poseT = 0; R.poseDur = 3.2;
+      saveDirty = true;
+    } else { R.pose = 'sit'; R.poseT = 0; R.thinkIn = rand(1.5, 4); }
+  } else if (then === 'litter') {
+    R.dir = R.x < VW * 0.5 ? 1 : -1;
+    R.pose = 'litter'; R.poseT = 0; R.poseDur = 2.8;
+  } else if (then === 'tree') {
+    R.onTree = true;
+    const rk = roomK();
+    const top = Math.random() < 0.65;
+    R.x = top ? G.tree.x + rand(-12, 14) * rk : G.tree.x - 40 * rk;
+    R.y = top ? G.tree.yTop - 1 : G.tree.yMid - 1;
+    R.dir = Math.random() < 0.5 ? 1 : -1;
+    R.poseT = 0;
+    if (Math.random() < 0.35) { R.pose = 'sleep'; R.zzzT = 0.4; R.thinkIn = rand(10, 20); }
+    else { R.pose = 'sit'; R.thinkIn = rand(9, 20); }
+  } else {
+    R.pose = 'sit'; R.poseT = 0; R.thinkIn = rand(2.2, 6);
+  }
+}
+function updateCats(dt) {
+  const now = state.now;
+  const G = roomGeom();
+  for (const c of save.cats) {
+    if (c.status !== 'home') continue;
+    const R = rt[c.id];
+    if (!R) continue;
+    const st = stageOf(now - c.bornAt);
+    // 打闹中：两只猫凑到一起互相扑
+    const WR = state.wrestle;
+    if (WR && (WR.a === c.id || WR.b === c.id)) {
+      const wk = 38 * catK();
+      const tx = WR.a === c.id ? WR.mx - wk : WR.mx + wk;
+      const k = Math.min(1, dt * 5);
+      R.x += (tx - R.x) * k;
+      R.y += (WR.my - R.y) * k * 0.6;
+      R.dir = WR.a === c.id ? 1 : -1;
+      R.pose = 'play'; R.poseT = 0; R.blinkT = 0;
+      continue;
+    }
+    // 深夜跑酷：在屋里来回飞奔
+    if (R.zoomUntil) {
+      if (now >= R.zoomUntil) {
+        R.zoomUntil = 0; R.pose = 'sit'; R.poseT = 0; R.blinkT = 0; R.thinkIn = rand(1.2, 3);
+      } else {
+        const spz = 195 * traitOf(c).speedMul;
+        R.y += ((R.zoomY || R.y) - R.y) * Math.min(1, dt * 5);
+        R.x += R.dir * spz * dt;
+        if (R.x > VW * 0.82) { R.x = VW * 0.82; R.dir = -1; }
+        if (R.x < VW * 0.14) { R.x = VW * 0.14; R.dir = 1; }
+        R.pose = 'walk'; R.poseT = 0; R.blinkT = 0;
+        continue;
+      }
+    }
+    R.blinkIn -= dt;
+    if (R.blinkIn <= 0) { R.blinkT = 0.13; R.blinkIn = rand(2.2, 6); }
+    if (R.blinkT > 0) R.blinkT -= dt;
+    const p = R.pose;
+    if (p === 'walk') {
+      const sp = (st.id === 'kitten' ? 84 : (st.id === 'elder' || st.id === 'senior') ? 38 : 60) * traitOf(c).speedMul;
+      const dx = R.tx - R.x, dy = R.ty - R.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist < 4) { R.x = R.tx; R.y = R.ty; onReach(c, R, G); }
+      else { R.x += dx / dist * sp * dt; R.y += dy / dist * sp * dt; }
+    } else if (p === 'sit' || p === 'sleep') {
+      R.poseT += dt;
+      if (p === 'sleep') {
+        R.zzzT -= dt;
+        if (R.zzzT <= 0) { R.zzzT = rand(0.9, 1.5); spawnZzz(c, R); }
+      }
+      if (R.poseT >= R.thinkIn) {
+        if (p === 'sleep') R.pose = 'sit';
+        chooseNext(c, R, now);
+      }
+    } else if (p === 'eat') {
+      R.poseT += dt;
+      if (R.poseT >= R.poseDur) { R.pose = 'sit'; R.poseT = 0; R.thinkIn = rand(1.6, 4); }
+    } else if (p === 'litter') {
+      R.poseT += dt;
+      if (R.poseT >= R.poseDur) {
+        save.litter = Math.min(100, save.litter + 6);
+        saveDirty = true;
+        R.pose = 'sit'; R.poseT = 0; R.thinkIn = rand(2, 5);
+      }
+    } else if (p === 'pet') {
+      R.poseT += dt;
+      if (R.poseT >= 1.7) { R.pose = 'sit'; R.poseT = 0; R.thinkIn = rand(1.5, 4); }
+    } else if (p === 'play') {
+      const inFeather = state.play && state.play.catId === c.id && now < state.play.until;
+      const inBall = state.ball && state.ball.catId === c.id;
+      if (!inFeather && !inBall) {
+        if (state.play && state.play.catId === c.id) state.play = null;
+        R.pose = 'sit'; R.poseT = 0; R.thinkIn = rand(1.6, 3.5);
+      }
+    }
+  }
+}
+/* ---- 小球：物理滚动 + 选中的猫追着拍 ---- */
+function updateBall(dt) {
+  const B = state.ball; if (!B) return;
+  const now = state.now;
+  const R = rt[B.catId];
+  const cat = save.cats.find(cc => cc.id === B.catId && cc.status === 'home');
+  if (!R || !cat || now >= B.until) {
+    state.ball = null;
+    if (R && R.pose === 'play') { R.pose = 'sit'; R.poseT = 0; R.thinkIn = rand(1.5, 3); }
+    return;
+  }
+  B.x += B.vx * dt; B.y += B.vy * dt;
+  B.vx *= Math.pow(0.25, dt); B.vy *= Math.pow(0.25, dt);
+  if (B.x < VW * 0.15) { B.x = VW * 0.15; B.vx = Math.abs(B.vx) * 0.7 + 45; }
+  if (B.x > VW * 0.84) { B.x = VW * 0.84; B.vx = -Math.abs(B.vx) * 0.7 - 45; }
+  const bdB = band();
+  if (B.y < bdB.top - 2) { B.y = bdB.top - 2; B.vy = Math.abs(B.vy) + 25; }
+  if (B.y > bdB.bottom + 4) { B.y = bdB.bottom + 4; B.vy = -Math.abs(B.vy) - 25; }
+  B.rot += B.vx * dt * 0.025;
+  const dx = B.x - R.x, dy = B.y - R.y, d = Math.hypot(dx, dy);
+  R.dir = dx >= 0 ? 1 : -1;
+  if (d > 36) {
+    const sp = 125 * traitOf(cat).speedMul;
+    R.x += dx / d * sp * dt; R.y += dy / d * sp * dt;
+  } else if (now - B.hitAt > 620) {
+    B.hitAt = now;
+    B.vx = R.dir * rand(150, 230);
+    B.vy = rand(-70, 70);
+    sfxPop();
+    particles.push({ type: 'heart', x: B.x, y: B.y - 18, vx: rand(-10, 10), vy: -30, t: 0, life: 0.8, s: 5 });
+  }
+  if (R.pose !== 'play') { if (R.pose === 'walk') R.thenPose = null; R.pose = 'play'; R.poseT = 0; }
+}
+/* ---- 生成日常小事：打闹 / 深夜跑酷 ---- */
+function startWrestle(now) {
+  if (state.wrestle || state.play || state.ball) return;
+  const cands = [];
+  for (const c of homeCats()) {
+    const R = rt[c.id];
+    if (!R || R.onTree || R.zoomUntil) continue;
+    if (R.pose === 'sit' || R.pose === 'walk' || R.pose === 'pet') cands.push(c);
+  }
+  if (cands.length < 2) return;
+  const a = cands[Math.floor(Math.random() * cands.length)];
+  let b = cands[Math.floor(Math.random() * cands.length)];
+  if (b.id === a.id) b = cands[(cands.indexOf(a) + 1) % cands.length];
+  const Ra = rt[a.id], Rb = rt[b.id];
+  const bdW = band();
+  const mx = clamp((Ra.x + Rb.x) / 2, VW * 0.2, VW * 0.8);
+  const my = clamp((Ra.y + Rb.y) / 2, bdW.top + 6, bdW.bottom - 12);
+  state.wrestle = { a: a.id, b: b.id, mx, my, until: now + 6500 };
+  const key = 'w|' + [a.id, b.id].sort().join('|');
+  if (onceToday(key)) {
+    const tpl = [
+      '{a} 和 {b} 追来追去，闹作一团，谁也不肯先认输。',
+      '刚才 {a} 和 {b} 打着玩，打完又挤在一起舔毛。',
+      '{a} 扑了 {b} 一个措手不及，两只猫滚成一团。',
+    ][Math.floor(Math.random() * 3)];
+    lifeLog(tpl.replace('{a}', a.name).replace('{b}', b.name));
+  }
+}
+function startZoom(now) {
+  if (state.wrestle || state.play || state.ball) return;
+  const hour = curHour();
+  if (!(hour >= 23 || hour < 5)) return;
+  const cands = homeCats().filter(c => {
+    const R = rt[c.id];
+    return R && !R.onTree && !R.zoomUntil && (R.pose === 'sit' || R.pose === 'walk');
+  });
+  if (!cands.length) return;
+  const c = cands[Math.floor(Math.random() * cands.length)];
+  if (!onceToday('z|' + c.id)) return;
+  const R = rt[c.id];
+  R.zoomUntil = now + 6500;
+  const bdZ = band();
+  R.zoomY = clamp(R.y, bdZ.top, bdZ.bottom - 16);
+  R.thenPose = null;
+  lifeLog('夜深了，' + c.name + ' 突然在屋里咚咚咚地跑了好几圈。');
+}
+/* ---- 日常观察：累积作息、晒太阳、看风景、守空碗 ---- */
+function updateObs(dt) {
+  const now = state.now;
+  const G = roomGeom();
+  const hour = curHour();
+  const dayHour = hour >= 9 && hour < 17;
+  for (const c of homeCats()) {
+    const R = rt[c.id]; if (!R) continue;
+    const s = obsFor(c);
+    if (R.pose === 'sleep') s.sleep += dt; else s.awake += dt;
+    // 晒太阳：白天睡着在地板光斑里
+    if (R.pose === 'sleep' && dayHour && !R.onTree && R.x >= G.sun.x0 && R.x <= G.sun.x1 && R.y >= G.sun.y0 - 10 && R.y <= G.sun.y1) {
+      s.sunny += dt;
+      if (s.sunny >= 20 && onceToday('sun|' + c.id)) lifeLog('阳光很好，' + c.name + ' 趴在地板的光斑里晒着太阳睡着了。');
+    }
+    // 看风景：白天坐在窗边，或蹲在猫爬架顶上（8–19 点）
+    let watching = false;
+    if (R.pose === 'sit') {
+      if (R.onTree) watching = hour >= 8 && hour < 19;
+      else watching = dayHour && R.x >= VW * 0.52 && R.x <= VW * 0.82;
+    }
+    if (watching) {
+      R.watch += dt;
+      if (R.watch >= 36 && onceToday('watch|' + c.id)) {
+        lifeLog(R.onTree ? c.name + ' 爬到猫爬架最高处，居高临下地打量着整个屋子。' : c.name + ' 在窗边坐了好一会儿，安安静静地看外面的风景。');
+      }
+    } else R.watch = 0;
+    // 守空碗
+    if (R.pose === 'sit' && !R.onTree && save.bowl === 0 && c.full < 45 && Math.abs(R.x - G.bowl.x) < 95) {
+      R.beg += dt;
+      if (R.beg >= 16 && onceToday('beg|' + c.id)) lifeLog(c.name + ' 守在空碗边等开饭，等得一脸委屈。');
+    } else R.beg = 0;
+  }
+}
+
+/* ---- 玩家动作 ---- */
+function doFeed() {
+  if (!homeCats().length) { toast('家里还没有猫'); return; }
+  if (save.bowl >= BOWL_MAX) { toast('碗里已经满了'); return; }
+  save.bowl++;
+  sfxPour();
+  toast('倒了猫粮（碗里 ' + save.bowl + ' 份）');
+  for (const c of homeCats()) {
+    const R = rt[c.id]; if (!R) continue;
+    if (c.full < 85 && (R.pose === 'sit' || (R.pose === 'sleep' && c.full < 45))) { R.pose = 'sit'; R.poseT = 0; R.thinkIn = 0; }
+  }
+  saveDirty = true;
+  persist();
+}
+function doPlay() {
+  const c = selectedCat();
+  if (!c) { toast('先选一只猫'); return; }
+  const R = rt[c.id], now = state.now;
+  if (!R) return;
+  if (R.pose === 'sleep') { toast(c.name + ' 正在睡觉，等它醒了再陪它玩'); return; }
+  if (R.pose === 'eat' || R.pose === 'litter') { toast(c.name + ' 正忙着呢'); return; }
+  if (state.play || state.ball || state.wrestle) { toast('它们正玩着呢'); return; }
+  if (now < R.playCd) { toast(c.name + ' 刚玩过，歇一会儿'); return; }
+  if (c.mood >= 96) { toast(c.name + ' 现在心情很好，不太想玩'); return; }
+  const T = traitOf(c);
+  if (c.breed === 'persian' && c.mood >= 80) { toast(c.name + ' 懒洋洋的，不想动'); return; }
+  if (R.pose === 'walk') R.thenPose = null;
+  R.pose = 'play'; R.poseT = 0;
+  R.playCd = now + 25000;
+  state.play = { catId: c.id, until: now + T.playDur * 1000 };
+  c.mood = Math.min(100, c.mood + T.playMood);
+  c.full = Math.max(0, c.full - 8);
+  addAff(c, R, CARE.playAff * T.affGrow, now);
+  obsFor(c).play++;
+  sfxBell(); sfxUi();
+  saveDirty = true;
+}
+// 小球：丢一个毛线球，选中的猫追着拍
+function doBall() {
+  const c = selectedCat();
+  if (!c) { toast('先选一只猫'); return; }
+  const R = rt[c.id], now = state.now;
+  if (!R) return;
+  if (R.pose === 'sleep') { toast(c.name + ' 正在睡觉，等它醒了再玩'); return; }
+  if (R.pose === 'eat' || R.pose === 'litter') { toast(c.name + ' 正忙着呢'); return; }
+  if (R.onTree) { toast(c.name + ' 在猫爬架上，小球够不着'); return; }
+  if (state.play || state.ball || state.wrestle) { toast('它们正玩着呢'); return; }
+  if (now < R.ballCd) { toast(c.name + ' 刚玩过小球，歇一会儿'); return; }
+  if (c.mood >= 96) { toast(c.name + ' 现在心情很好，不太想玩'); return; }
+  const T = traitOf(c);
+  if (c.breed === 'persian' && c.mood >= 80) { toast(c.name + ' 懒洋洋的，不想动'); return; }
+  if (R.pose === 'walk') R.thenPose = null;
+  R.pose = 'play'; R.poseT = 0;
+  R.ballCd = now + 20000;
+  state.ball = {
+    catId: c.id, until: now + T.playDur * 1000,
+    x: clamp(R.x + (R.dir || 1) * 72, VW * 0.16, VW * 0.82),
+    y: clamp(R.y + 24, band().top, band().bottom),
+    vx: (R.dir || 1) * 170, vy: 0, rot: 0, hitAt: 0,
+  };
+  c.mood = Math.min(100, c.mood + Math.round(T.playMood * 0.8));
+  c.full = Math.max(0, c.full - 6);
+  addAff(c, R, CARE.playAff * T.affGrow * 0.8, now);
+  obsFor(c).play++;
+  sfxPop(); sfxUi();
+  saveDirty = true;
+}
+function doPet() {
+  const c = selectedCat();
+  if (!c) { toast('先选一只猫'); return; }
+  petCat(c);
+}
+function petCat(c) {
+  const R = rt[c.id]; if (!R) return;
+  const now = state.now;
+  if (now < R.petCd) return;
+  R.petCd = now + 0.55;
+  const T = traitOf(c);
+  c.mood = Math.min(100, c.mood + T.petMood);
+  addAff(c, R, CARE.petAff * T.affGrow, now);
+  const ob = obsFor(c);
+  ob.pets++;
+  if (ob.pets === 6 && onceToday('purr|' + c.id)) lifeLog('被摸舒服了，' + c.name + ' 在腿边打起了小呼噜。');
+  if (R.pose !== 'sleep' && R.pose !== 'play') { if (R.pose === 'walk') R.thenPose = null; R.pose = 'pet'; R.poseT = 0; }
+  spawnHearts(R);
+  sfxPop();
+  if (now - lastPurr > 1500) { lastPurr = now; sfxPurr(); }
+  saveDirty = true;
+  persist();
+}
+function doScoop() {
+  if (save.litter <= 3) { toast('猫砂盆很干净'); return; }
+  save.litter = 0;
+  sfxScoop();
+  toast('猫砂铲干净了');
+  saveDirty = true;
+  persist();
+}
+function selectCat(id) {
+  if (state.selected === id) return;
+  state.selected = id;
+  save.selected = id;
+  sfxUi();
+  persist();
+}
+
+/* ---------- 粒子（爱心 / zzz） ---------- */
+function spawnHearts(R) {
+  const st = STAGE_OF_CACHE(R);
+  for (let i = 0; i < 3; i++) {
+    particles.push({
+      type: 'heart', x: R.x + rand(-22, 22) * st, y: R.y - 116 * st - rand(0, 14),
+      vx: rand(-16, 16), vy: rand(-42, -26), t: 0, life: rand(0.9, 1.3), s: rand(5, 8.5),
+    });
+  }
+}
+function STAGE_OF_CACHE(R) {
+  const c = save.cats.find(cc => rt[cc.id] === R);
+  return c ? catScale(c, state.now) : 1.16;
+}
+function spawnZzz(c, R) {
+  const S = catScale(c, state.now);
+  particles.push({ type: 'zzz', x: R.x + 26 * S, y: R.y - 78 * S, vx: 10, vy: -18, t: 0, life: 2.2 });
+}
+function updateParticles(dt) {
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.t += dt; p.x += p.vx * dt; p.y += p.vy * dt;
+    if (p.t >= p.life) particles.splice(i, 1);
+  }
+}
+function toast(text) {
+  state.toast = { text, t: 2.4 };
+}
+
+/* ===================== 8. 绘制：房间 ===================== */
+function timeOfDay(h) {
+  if (h >= 5 && h < 8) return 'dawn';
+  if (h >= 8 && h < 17) return 'day';
+  if (h >= 17 && h < 19.5) return 'dusk';
+  if (h >= 19.5 && h < 23) return 'night';
+  return 'deep';
+}
+function roomPalette(tod) {
+  const base = {
+    wallTop: '#F6ECDC', wallBot: '#EFE0C8', baseboard: '#DCC7AA',
+    floorTop: '#D3A877', floorBot: '#BE8F5E', rug: '#E9D5BC',
+    skyTop: '#8EC7EE', skyBot: '#D6ECF8', hill: '#9DBB9A', sun: '#FFE9A8', moon: null, stars: 0,
+    tint: null, lamp: 0, curtain: '#E9BDB4',
+  };
+  if (tod === 'dawn') return Object.assign({}, base, { skyTop: '#F2A98A', skyBot: '#FBDDB8', sun: '#FFD9A0', tint: 'rgba(255,166,110,0.10)', lamp: 0.15 });
+  if (tod === 'dusk') return Object.assign({}, base, { skyTop: '#E8845C', skyBot: '#FFC98E', sun: '#FFB66B', tint: 'rgba(255,140,70,0.14)', lamp: 0.35 });
+  if (tod === 'night') return Object.assign({}, base, {
+    wallTop: '#E3D8C7', wallBot: '#D6C4AA', floorTop: '#AE8760', floorBot: '#93704A',
+    skyTop: '#1A2648', skyBot: '#3A4A78', hill: '#2C3A55', sun: null, moon: '#F2EED6', stars: 1,
+    tint: 'rgba(30,38,86,0.38)', lamp: 0.9, curtain: '#C9A29C',
+  });
+  if (tod === 'deep') return Object.assign({}, base, {
+    wallTop: '#D9CFC1', wallBot: '#C9B79D', floorTop: '#9D7A57', floorBot: '#7F5E3D',
+    skyTop: '#0E1630', skyBot: '#23305A', hill: '#1E2A44', sun: null, moon: '#F2EED6', stars: 1,
+    tint: 'rgba(14,18,52,0.52)', lamp: 1, curtain: '#B8948F',
+  });
+  return Object.assign({}, base, { sunPatch: true });   // 白天：地板上有窗子投进来的光斑
+}
+function drawWindow(P, t) {
+  const narrow = isNarrow();
+  const ww = narrow ? Math.min(150, VW * 0.34) : Math.min(300, VW * 0.2);
+  const wh = narrow ? Math.min(150, floorY * 0.34) : Math.min(200, floorY * 0.46);
+  const wx = VW * 0.56, wy = narrow ? 154 : 44;
+  const curW = narrow ? 22 : 44, curOff = narrow ? 16 : 34;
+  // 窗帘
+  ctx.fillStyle = P.curtain;
+  rr(wx - curOff, wy - 16, curW, wh + 48, narrow ? 10 : 16); ctx.fill();
+  rr(wx + ww - (narrow ? 6 : 10), wy - 16, curW, wh + 48, narrow ? 10 : 16); ctx.fill();
+  // 天空
+  const g = ctx.createLinearGradient(0, wy, 0, wy + wh);
+  g.addColorStop(0, P.skyTop); g.addColorStop(1, P.skyBot);
+  ctx.fillStyle = g; ctx.fillRect(wx, wy, ww, wh);
+  // 星
+  if (P.stars) {
+    for (const s of stars) {
+      const a = 0.35 + 0.55 * (0.5 + 0.5 * Math.sin(t * 1.6 + s.ph));
+      ctx.fillStyle = `rgba(255,255,240,${a.toFixed(3)})`;
+      ctx.beginPath(); ctx.arc(wx + s.x * ww, wy + s.y * wh, s.r, 0, TAU); ctx.fill();
+    }
+  }
+  // 太阳 / 月亮
+  const cx = wx + ww * 0.72, cy = wy + wh * 0.3;
+  if (P.sun) {
+    ctx.fillStyle = 'rgba(255,240,200,0.45)';
+    ctx.beginPath(); ctx.arc(cx, cy, 30, 0, TAU); ctx.fill();
+    ctx.fillStyle = P.sun;
+    ctx.beginPath(); ctx.arc(cx, cy, 17, 0, TAU); ctx.fill();
+  } else if (P.moon) {
+    ctx.fillStyle = 'rgba(220,230,255,0.25)';
+    ctx.beginPath(); ctx.arc(cx, cy, 28, 0, TAU); ctx.fill();
+    ctx.fillStyle = P.moon;
+    ctx.beginPath(); ctx.arc(cx, cy, 15, 0, TAU); ctx.fill();
+    ctx.fillStyle = 'rgba(200,200,184,0.6)';
+    ctx.beginPath(); ctx.arc(cx - 4, cy - 3, 3, 0, TAU); ctx.fill();
+  }
+  // 远树
+  ctx.fillStyle = P.hill;
+  ctx.beginPath();
+  ctx.moveTo(wx, wy + wh);
+  for (let x = 0; x <= ww; x += 12) {
+    ctx.lineTo(wx + x, wy + wh - wh * (0.14 + 0.1 * Math.sin(x * 0.045 + 1.2) + 0.06 * Math.sin(x * 0.11)));
+  }
+  ctx.lineTo(wx + ww, wy + wh); ctx.closePath(); ctx.fill();
+  // 窗框
+  ctx.strokeStyle = '#EADBC5'; ctx.lineWidth = 11;
+  ctx.strokeRect(wx - 5, wy - 5, ww + 10, wh + 10);
+  ctx.lineWidth = 7;
+  ctx.beginPath();
+  ctx.moveTo(wx + ww / 2, wy); ctx.lineTo(wx + ww / 2, wy + wh);
+  ctx.moveTo(wx, wy + wh * 0.42); ctx.lineTo(wx + ww, wy + wh * 0.42);
+  ctx.stroke();
+  // 窗台
+  ctx.fillStyle = '#E3D0B4';
+  rr(wx - 16, wy + wh + 6, ww + 32, 12, 5); ctx.fill();
+}
+function drawBed(p) {
+  const k = roomK();
+  ctx.save(); ctx.translate(p.x, p.y); ctx.scale(k, k); ctx.translate(-p.x, -p.y);
+  ctx.fillStyle = 'rgba(70,50,30,0.14)';
+  ctx.beginPath(); ctx.ellipse(p.x, p.y + 20, 108, 20, 0, 0, TAU); ctx.fill();
+  ctx.fillStyle = '#B98E62';
+  ctx.beginPath(); ctx.ellipse(p.x, p.y, 102, 31, 0, 0, TAU); ctx.fill();
+  ctx.fillStyle = '#F3CFC6';
+  ctx.beginPath(); ctx.ellipse(p.x, p.y - 4, 80, 21, 0, 0, TAU); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.5)'; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.ellipse(p.x, p.y - 4, 62, 14, 0, 0, TAU); ctx.stroke();
+  ctx.restore();
+}
+function drawLitter(p) {
+  const k = roomK();
+  ctx.save(); ctx.translate(p.x, p.y); ctx.scale(k, k); ctx.translate(-p.x, -p.y);
+  const dirty = clamp(save.litter / 100, 0, 1);
+  ctx.fillStyle = 'rgba(70,50,30,0.14)';
+  ctx.beginPath(); ctx.ellipse(p.x, p.y + 26, 94, 15, 0, 0, TAU); ctx.fill();
+  ctx.fillStyle = '#A9C3D6';
+  rr(p.x - 82, p.y - 22, 164, 50, 14); ctx.fill();
+  ctx.fillStyle = '#8FB0C7';
+  rr(p.x - 82, p.y + 8, 164, 20, 10); ctx.fill();
+  const lc = mixc([233, 220, 196], [148, 122, 86], dirty);
+  ctx.fillStyle = rgba(lc);
+  rr(p.x - 68, p.y - 12, 136, 26, 10); ctx.fill();
+  const clumps = Math.min(5, Math.floor(save.litter / 18));
+  ctx.fillStyle = 'rgba(116,88,54,0.85)';
+  for (let i = 0; i < clumps; i++) {
+    ctx.beginPath();
+    ctx.ellipse(p.x - 50 + i * 25, p.y + (i % 2 ? 3 : -3), 7, 5, 0, 0, TAU);
+    ctx.fill();
+  }
+  if (save.litter > 60) {
+    const a = 0.22 + 0.16 * Math.sin(state.time * 4);
+    ctx.strokeStyle = `rgba(140,150,100,${a.toFixed(3)})`;
+    ctx.lineWidth = 3; ctx.lineCap = 'round';
+    for (let i = 0; i < 3; i++) {
+      const x = p.x - 34 + i * 34, y0 = p.y - 34 - (i % 2) * 6;
+      ctx.beginPath();
+      ctx.moveTo(x, y0);
+      ctx.quadraticCurveTo(x + 8, y0 - 12, x, y0 - 22);
+      ctx.quadraticCurveTo(x - 8, y0 - 32, x, y0 - 42);
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+function drawBowl(p) {
+  const k = roomK();
+  ctx.save(); ctx.translate(p.x, p.y); ctx.scale(k, k); ctx.translate(-p.x, -p.y);
+  ctx.fillStyle = 'rgba(70,50,30,0.14)';
+  ctx.beginPath(); ctx.ellipse(p.x, p.y + 24, 46, 10, 0, 0, TAU); ctx.fill();
+  ctx.fillStyle = '#7FB3C9';
+  ctx.beginPath();
+  ctx.moveTo(p.x - 36, p.y - 2);
+  ctx.quadraticCurveTo(p.x - 32, p.y + 22, p.x - 20, p.y + 22);
+  ctx.lineTo(p.x + 20, p.y + 22);
+  ctx.quadraticCurveTo(p.x + 32, p.y + 22, p.x + 36, p.y - 2);
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,0.35)';
+  ctx.fillRect(p.x - 26, p.y + 9, 52, 4);
+  ctx.fillStyle = '#F4F8FA';
+  ctx.beginPath(); ctx.ellipse(p.x, p.y - 2, 36, 10, 0, 0, TAU); ctx.fill();
+  ctx.fillStyle = '#E2EDF2';
+  ctx.beginPath(); ctx.ellipse(p.x, p.y - 1, 28, 6.5, 0, 0, TAU); ctx.fill();
+  if (save.bowl > 0) {
+    const n = Math.min(BOWL_MAX, save.bowl);
+    ctx.fillStyle = '#9A6A38';
+    for (let i = 0; i < n; i++) {
+      ctx.beginPath();
+      ctx.ellipse(p.x + (i - (n - 1) / 2) * 15, p.y - 4 - (i === 1 ? 3 : 0), 9, 5.5, 0, 0, TAU);
+      ctx.fill();
+    }
+    ctx.fillStyle = '#B37E46';
+    for (let i = 0; i < n; i++) {
+      ctx.beginPath(); ctx.arc(p.x + (i - (n - 1) / 2) * 15 - 2, p.y - 6, 2.6, 0, TAU); ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+function drawSunPatch(G) {
+  const s = G.sun;
+  const g = ctx.createLinearGradient(s.x0, s.y0, s.x1, s.y1);
+  g.addColorStop(0, 'rgba(255,236,168,0.42)');
+  g.addColorStop(1, 'rgba(255,236,168,0.16)');
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.moveTo(s.x0 - VW * 0.02, s.y0 - 10);
+  ctx.lineTo(s.x0 + VW * 0.10, s.y0 - 10);
+  ctx.lineTo(s.x1, s.y1);
+  ctx.lineTo(s.x1 - VW * 0.15, s.y1);
+  ctx.closePath();
+  ctx.fill();
+}
+function drawTree(G) {
+  const t = G.tree, k = roomK();
+  // 影子
+  ctx.fillStyle = 'rgba(70,50,30,0.14)';
+  ctx.beginPath(); ctx.ellipse(t.x, t.baseY + 24 * k, 98 * k, 16 * k, 0, 0, TAU); ctx.fill();
+  // 底座
+  ctx.fillStyle = '#C9A27A';
+  rr(t.x - 74 * k, t.baseY + 2 * k, 148 * k, 20 * k, 9 * k); ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,0.18)';
+  rr(t.x - 68 * k, t.baseY + 5 * k, 136 * k, 5 * k, 3 * k); ctx.fill();
+  // 缠剑麻的立柱
+  ctx.fillStyle = '#D9C6A4';
+  rr(t.x - 8 * k, t.yTop + 10 * k, 16 * k, t.baseY - t.yTop - 2 * k, 7 * k); ctx.fill();
+  ctx.strokeStyle = 'rgba(140,110,75,0.4)'; ctx.lineWidth = 2 * k;
+  for (let yy = t.yTop + 26 * k; yy < t.baseY - 4 * k; yy += 14 * k) {
+    ctx.beginPath(); ctx.moveTo(t.x - 8 * k, yy); ctx.lineTo(t.x + 8 * k, yy - 4 * k); ctx.stroke();
+  }
+  // 中层平台
+  ctx.fillStyle = '#A9C6D6';
+  rr(t.x - 66 * k, t.yMid, 132 * k, 14 * k, 7 * k); ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,0.25)';
+  rr(t.x - 60 * k, t.yMid + 2 * k, 120 * k, 4 * k, 2 * k); ctx.fill();
+  // 顶层平台
+  ctx.fillStyle = '#A9C6D6';
+  rr(t.x - 54 * k, t.yTop, 108 * k, 14 * k, 7 * k); ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,0.25)';
+  rr(t.x - 48 * k, t.yTop + 2 * k, 96 * k, 4 * k, 2 * k); ctx.fill();
+  // 顶层软垫
+  ctx.fillStyle = '#F0C8BE';
+  ctx.beginPath(); ctx.ellipse(t.x + 6 * k, t.yTop - 2 * k, 36 * k, 7 * k, 0, 0, TAU); ctx.fill();
+  // 吊着的毛球
+  const sway = Math.sin(state.time * 1.8) * 6 * k;
+  ctx.strokeStyle = 'rgba(120,95,70,0.5)'; ctx.lineWidth = 1.6 * k;
+  ctx.beginPath(); ctx.moveTo(t.x + 48 * k, t.yTop + 12 * k); ctx.lineTo(t.x + 48 * k + sway, t.yTop + 46 * k); ctx.stroke();
+  ctx.fillStyle = '#F2A65A';
+  ctx.beginPath(); ctx.arc(t.x + 48 * k + sway, t.yTop + 52 * k, 7 * k, 0, TAU); ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,0.35)';
+  ctx.beginPath(); ctx.arc(t.x + 46 * k + sway, t.yTop + 50 * k, 2.4 * k, 0, TAU); ctx.fill();
+}
+function drawRoom(P, t) {
+  const G = roomGeom();
+  // 墙
+  let g = ctx.createLinearGradient(0, 0, 0, floorY);
+  g.addColorStop(0, P.wallTop); g.addColorStop(1, P.wallBot);
+  ctx.fillStyle = g; ctx.fillRect(0, 0, VW, floorY);
+  drawWindow(P, t);
+  // 踢脚线
+  ctx.fillStyle = P.baseboard; ctx.fillRect(0, floorY - 14, VW, 14);
+  // 地板
+  g = ctx.createLinearGradient(0, floorY, 0, VH);
+  g.addColorStop(0, P.floorTop); g.addColorStop(1, P.floorBot);
+  ctx.fillStyle = g; ctx.fillRect(0, floorY, VW, VH - floorY);
+  ctx.strokeStyle = 'rgba(90,60,30,0.12)'; ctx.lineWidth = 1.5;
+  for (let i = 0; i < 6; i++) {
+    const y = floorY + 30 + i * ((VH - floorY) / 6);
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(VW, y); ctx.stroke();
+  }
+  // 地毯
+  ctx.fillStyle = P.rug;
+  ctx.beginPath(); ctx.ellipse(G.rug.x, G.rug.y, G.rug.rx, G.rug.ry, 0, 0, TAU); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.38)'; ctx.lineWidth = 4;
+  ctx.beginPath(); ctx.ellipse(G.rug.x, G.rug.y, G.rug.rx * 0.82, G.rug.ry * 0.78, 0, 0, TAU); ctx.stroke();
+  // 白天窗边的光斑
+  if (P.sunPatch) drawSunPatch(G);
+  // 猫爬架 / 猫窝 / 猫砂盆 / 粮碗
+  drawTree(G);
+  drawBed(G.bed);
+  drawLitter(G.litter);
+  drawBowl(G.bowl);
+  // 光线
+  if (P.tint) { ctx.fillStyle = P.tint; ctx.fillRect(0, 0, VW, VH); }
+  if (P.lamp > 0) {
+    const lg = ctx.createRadialGradient(VW * 0.5, floorY + 140, 20, VW * 0.5, floorY + 140, 460);
+    lg.addColorStop(0, `rgba(255,214,140,${(0.30 * P.lamp).toFixed(3)})`);
+    lg.addColorStop(1, 'rgba(255,214,140,0)');
+    ctx.fillStyle = lg; ctx.fillRect(0, 0, VW, VH);
+  }
+}
+
+/* ===================== 9. 绘制：猫 ===================== */
+function rr(x, y, w, h, r) {
+  r = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+// 画猫头（原点在头中心，r 为头部半径）
+function drawHead(b, r, mode, t, blink, whiteAmt) {
+  const dark = b.id === 'black' || b.id === 'tuxedo';
+  const flat = !!b.flat;
+  const rx = r * (flat ? 1.08 : 1), ry = r * (flat ? 0.96 : 1);
+  const inner = dark ? '#7E6169' : '#EFA9B4';
+  // 耳朵
+  for (const sgn of [-1, 1]) {
+    ctx.save();
+    ctx.scale(sgn, 1);
+    ctx.fillStyle = b.base;
+    ctx.beginPath();
+    ctx.moveTo(rx * -0.92, ry * -0.4);
+    ctx.lineTo(rx * -0.7, ry * -1.34);
+    ctx.quadraticCurveTo(rx * -0.52, ry * -1.26, rx * -0.2, ry * -0.86);
+    ctx.closePath(); ctx.fill();
+    ctx.fillStyle = inner;
+    ctx.beginPath();
+    ctx.moveTo(rx * -0.76, ry * -0.54);
+    ctx.lineTo(rx * -0.64, ry * -1.1);
+    ctx.lineTo(rx * -0.36, ry * -0.84);
+    ctx.closePath(); ctx.fill();
+    ctx.restore();
+  }
+  // 头
+  ctx.fillStyle = b.base;
+  ctx.beginPath(); ctx.ellipse(0, 0, rx, ry, 0, 0, TAU); ctx.fill();
+  // 乌云踏雪：白嘴套
+  if (b.coat === 'tuxedo') {
+    ctx.fillStyle = b.belly;
+    ctx.beginPath(); ctx.ellipse(0, ry * 0.44, rx * 0.5, ry * 0.36, 0, 0, TAU); ctx.fill();
+  }
+  // 长毛脸颊绒毛
+  if (flat || b.ruff) {
+    const ck = b.shag ? 1.32 : 1;
+    ctx.fillStyle = b.base;
+    for (const sgn of [-1, 1]) {
+      ctx.beginPath();
+      ctx.moveTo(sgn * rx * 0.88, ry * -0.04);
+      ctx.lineTo(sgn * rx * 1.24 * ck, ry * 0.2);
+      ctx.lineTo(sgn * rx * 1.02 * ck, ry * 0.3);
+      ctx.lineTo(sgn * rx * 1.16 * ck, ry * 0.5);
+      ctx.lineTo(sgn * rx * 0.76, ry * 0.44);
+      ctx.closePath(); ctx.fill();
+    }
+  }
+  // 虎斑额纹与颊纹
+  if (b.stripe) {
+    ctx.strokeStyle = b.stripe; ctx.lineWidth = r * 0.085; ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.2, -ry * 0.76); ctx.lineTo(-r * 0.17, -ry * 0.44);
+    ctx.moveTo(0, -ry * 0.84); ctx.lineTo(0, -ry * 0.5);
+    ctx.moveTo(r * 0.2, -ry * 0.76); ctx.lineTo(r * 0.17, -ry * 0.44);
+    ctx.stroke();
+    ctx.lineWidth = r * 0.07;
+    ctx.beginPath();
+    ctx.moveTo(-rx * 0.84, ry * 0.06); ctx.lineTo(-rx * 0.6, ry * 0.13);
+    ctx.moveTo(rx * 0.84, ry * 0.06); ctx.lineTo(rx * 0.6, ry * 0.13);
+    ctx.stroke();
+  }
+  // 眼睛
+  const ey = -ry * 0.06, ex = rx * (flat ? 0.4 : 0.42), ew = r * (flat ? 0.27 : 0.235), eh = r * (flat ? 0.29 : 0.27);
+  if (mode === 'happy' || mode === 'sleep') {
+    ctx.strokeStyle = '#3C2F28'; ctx.lineWidth = r * 0.08; ctx.lineCap = 'round';
+    for (const sgn of [-1, 1]) {
+      ctx.beginPath();
+      if (mode === 'happy') ctx.arc(sgn * ex, ey + r * 0.08, r * 0.19, Math.PI * 1.12, Math.PI * 1.88);
+      else ctx.arc(sgn * ex, ey - r * 0.02, r * 0.2, Math.PI * 0.16, Math.PI * 0.84);
+      ctx.stroke();
+    }
+  } else if (blink) {
+    ctx.strokeStyle = '#3C2F28'; ctx.lineWidth = r * 0.075; ctx.lineCap = 'round';
+    for (const sgn of [-1, 1]) {
+      ctx.beginPath(); ctx.moveTo(sgn * ex - r * 0.16, ey); ctx.lineTo(sgn * ex + r * 0.16, ey); ctx.stroke();
+    }
+  } else {
+    const excited = mode === 'excited';
+    for (const sgn of [-1, 1]) {
+      ctx.fillStyle = b.eye;
+      ctx.beginPath(); ctx.ellipse(sgn * ex, ey, ew, eh, 0, 0, TAU); ctx.fill();
+      ctx.fillStyle = '#1D1A18';
+      ctx.beginPath(); ctx.ellipse(sgn * ex, ey, r * (excited ? 0.14 : 0.085), r * (excited ? 0.25 : 0.2), 0, 0, TAU); ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.95)';
+      ctx.beginPath(); ctx.arc(sgn * ex - r * 0.075, ey - r * 0.1, r * 0.062, 0, TAU); ctx.fill();
+      ctx.beginPath(); ctx.arc(sgn * ex + r * 0.07, ey + r * 0.09, r * 0.03, 0, TAU); ctx.fill();
+    }
+  }
+  if (mode === 'happy') {
+    ctx.fillStyle = 'rgba(232,128,128,0.25)';
+    for (const sgn of [-1, 1]) {
+      ctx.beginPath(); ctx.ellipse(sgn * rx * 0.66, ry * 0.32, r * 0.16, r * 0.1, 0, 0, TAU); ctx.fill();
+    }
+  }
+  // 鼻子
+  const ny = ry * (flat ? 0.26 : 0.3);
+  ctx.fillStyle = flat ? '#EE9AA8' : '#E58E9B';
+  ctx.beginPath();
+  ctx.moveTo(-r * 0.085, ny - r * 0.03);
+  ctx.quadraticCurveTo(r * 0.085, ny - r * 0.03, 0, ny + r * 0.09);
+  ctx.closePath(); ctx.fill();
+  // 嘴
+  ctx.strokeStyle = '#5B463E'; ctx.lineWidth = r * 0.05; ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(0, ny + r * 0.09);
+  ctx.quadraticCurveTo(-r * 0.02, ny + r * 0.2, -r * 0.13, ny + r * 0.16);
+  ctx.moveTo(0, ny + r * 0.09);
+  ctx.quadraticCurveTo(r * 0.02, ny + r * 0.2, r * 0.13, ny + r * 0.16);
+  ctx.stroke();
+  // 胡须
+  ctx.strokeStyle = dark ? 'rgba(255,255,255,0.6)' : 'rgba(80,62,48,0.4)';
+  ctx.lineWidth = r * 0.035;
+  for (const sgn of [-1, 1]) {
+    for (const [dy, len] of [[-0.1, 0.7], [0.06, 0.74], [0.22, 0.66]]) {
+      ctx.beginPath();
+      ctx.moveTo(sgn * rx * 0.56, ry * 0.28 + r * dy * 0.6);
+      ctx.lineTo(sgn * (rx * 0.56 + r * len), ry * 0.28 + r * dy);
+      ctx.stroke();
+    }
+  }
+  // 老年泛白
+  if (whiteAmt > 0.02) {
+    ctx.fillStyle = 'rgba(244,244,240,' + (whiteAmt * 0.8).toFixed(3) + ')';
+    ctx.beginPath(); ctx.ellipse(0, ry * 0.44, rx * 0.5, ry * 0.32, 0, 0, TAU); ctx.fill();
+    for (const sgn of [-1, 1]) {
+      ctx.beginPath(); ctx.arc(sgn * ex, ey - r * 0.36, r * 0.09, 0, TAU); ctx.fill();
+    }
+  }
+}
+
+function drawCatSit(cat, b, pose, t, R, whiteAmt) {
+  const fluffy = (b.fluffy || 0) >= 0.6;
+  const tailW = 10 + 7 * Math.min(1.25, b.fluffy || 0);
+  // 尾巴
+  const sw = Math.sin(t * 1.5 + R.x * 0.01) * (b.shag ? 9 : 6);
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = b.base; ctx.lineWidth = tailW;
+  ctx.beginPath();
+  ctx.moveTo(24, -8);
+  ctx.bezierCurveTo(52, -2, 62 + sw * 0.4, -30, 48 + sw, -54);
+  ctx.stroke();
+  if (b.coat === 'tuxedo') {
+    ctx.strokeStyle = b.belly; ctx.lineWidth = tailW * 0.92;
+    ctx.beginPath(); ctx.moveTo(52 + sw * 0.6, -46); ctx.lineTo(48 + sw, -55); ctx.stroke();
+  } else if (b.stripe) {
+    ctx.strokeStyle = b.stripe; ctx.lineWidth = tailW * 0.5; ctx.setLineDash([3, 9]);
+    ctx.beginPath(); ctx.moveTo(24, -8); ctx.bezierCurveTo(52, -2, 62 + sw * 0.4, -30, 48 + sw, -54); ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  // 身体
+  ctx.fillStyle = b.base;
+  ctx.beginPath();
+  ctx.moveTo(-32, 0);
+  ctx.bezierCurveTo(-40, -28, -34, -56, -18, -70);
+  ctx.lineTo(18, -70);
+  ctx.bezierCurveTo(34, -56, 40, -28, 32, 0);
+  ctx.closePath(); ctx.fill();
+  // 肚皮
+  ctx.fillStyle = b.belly;
+  ctx.beginPath();
+  ctx.ellipse(0, b.coat === 'tuxedo' ? -24 : -28, b.coat === 'tuxedo' ? 23 : 17, b.coat === 'tuxedo' ? 27 : 24, 0, 0, TAU);
+  ctx.fill();
+  // 身体虎斑
+  if (b.stripe) {
+    ctx.strokeStyle = b.stripe; ctx.lineWidth = 3.4; ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-34, -46); ctx.quadraticCurveTo(-27, -42, -24, -30);
+    ctx.moveTo(-36, -30); ctx.quadraticCurveTo(-29, -27, -27, -17);
+    ctx.moveTo(34, -46); ctx.quadraticCurveTo(27, -42, 24, -30);
+    ctx.moveTo(36, -30); ctx.quadraticCurveTo(29, -27, 27, -17);
+    ctx.stroke();
+  }
+  // 胸口绒毛
+  if (fluffy) {
+    ctx.fillStyle = b.belly;
+    if (b.shag) {
+      // 西伯利亚：厚厚一圈围脖
+      ctx.beginPath(); ctx.ellipse(0, -63, 30, 16, 0, 0, TAU); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(-13, -53, 20, 13, 0.35, 0, TAU); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(13, -53, 20, 13, -0.35, 0, TAU); ctx.fill();
+    } else {
+      ctx.beginPath(); ctx.ellipse(0, -62, 24, 13, 0, 0, TAU); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(0, -50, 17, 12, 0, 0, TAU); ctx.fill();
+    }
+  }
+  // 西伯利亚：身体两侧蓬松的毛边
+  if (b.shag) {
+    ctx.fillStyle = b.base;
+    for (const sgn of [-1, 1]) {
+      for (let i = 0; i < 3; i++) {
+        const yy = -14 - i * 17;
+        ctx.beginPath();
+        ctx.moveTo(sgn * 30, yy - 12);
+        ctx.lineTo(sgn * (44 - i * 2), yy + 2);
+        ctx.lineTo(sgn * 31, yy + 8);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+  }
+  // 前爪
+  const pawCol = b.coat === 'tuxedo' ? b.belly : b.base;
+  for (const sgn of [-1, 1]) {
+    ctx.fillStyle = pawCol;
+    ctx.beginPath(); ctx.ellipse(sgn * 13, -6, 10, 7, 0, 0, TAU); ctx.fill();
+    ctx.strokeStyle = 'rgba(60,45,35,0.35)'; ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(sgn * 13 - 3, -3); ctx.lineTo(sgn * 13 - 3, -9);
+    ctx.moveTo(sgn * 13 + 3, -3); ctx.lineTo(sgn * 13 + 3, -9);
+    ctx.stroke();
+  }
+  // 头
+  ctx.save();
+  ctx.translate(0, -96);
+  if (pose === 'pet') ctx.rotate(Math.sin(t * 3) * 0.045);
+  else if (pose === 'play') ctx.rotate(-0.05);
+  let mode = 'open';
+  if (pose === 'pet') mode = 'happy';
+  if (pose === 'play') mode = 'excited';
+  drawHead(b, 34, mode, t, R.blinkT > 0, whiteAmt);
+  ctx.restore();
+  // 玩逗猫棒：抬爪去够
+  if (pose === 'play') {
+    ctx.fillStyle = b.coat === 'tuxedo' ? b.belly : b.base;
+    const py = -50 + Math.sin(t * 9) * 12;
+    ctx.beginPath(); ctx.ellipse(27, py, 9, 12, 0.3, 0, TAU); ctx.fill();
+    ctx.fillStyle = 'rgba(236,160,170,0.9)';
+    ctx.beginPath(); ctx.arc(28, py - 3, 3, 0, TAU); ctx.fill();
+  }
+}
+
+function drawCatLoaf(cat, b, t, R, whiteAmt) {
+  const br = Math.sin(t * 1.6 + R.x * 0.01) * 1.6;
+  const tailW = 9 + 6 * Math.min(1.25, b.fluffy || 0);
+  // 身体
+  ctx.fillStyle = b.base;
+  ctx.beginPath(); ctx.ellipse(4, -26, 46 + br * 0.5, 29 + br, 0, 0, TAU); ctx.fill();
+  // 西伯利亚：团成一团时鼓出来的长毛
+  if (b.shag) {
+    ctx.fillStyle = b.base;
+    ctx.beginPath(); ctx.moveTo(42, -32); ctx.lineTo(60, -24); ctx.lineTo(44, -15); ctx.closePath(); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(36, -17); ctx.lineTo(54, -9); ctx.lineTo(34, -4); ctx.closePath(); ctx.fill();
+  }
+  // 虎斑背纹
+  if (b.stripe) {
+    ctx.strokeStyle = b.stripe; ctx.lineWidth = 3.4; ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-14, -50); ctx.quadraticCurveTo(-10, -44, -11, -36);
+    ctx.moveTo(2, -54); ctx.quadraticCurveTo(6, -46, 5, -37);
+    ctx.moveTo(18, -52); ctx.quadraticCurveTo(22, -45, 21, -37);
+    ctx.stroke();
+  }
+  if (b.coat === 'tuxedo') {
+    ctx.fillStyle = b.belly;
+    ctx.beginPath(); ctx.ellipse(14, -8, 20, 8, 0, 0, TAU); ctx.fill();
+  }
+  // 尾巴绕到前面
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = b.base; ctx.lineWidth = tailW;
+  ctx.beginPath(); ctx.moveTo(42, -14); ctx.quadraticCurveTo(20, 4, -20, 0); ctx.stroke();
+  if (b.stripe) {
+    ctx.strokeStyle = b.stripe; ctx.lineWidth = 4; ctx.setLineDash([3, 8]);
+    ctx.beginPath(); ctx.moveTo(42, -14); ctx.quadraticCurveTo(20, 4, -20, 0); ctx.stroke();
+    ctx.setLineDash([]);
+  } else if (b.coat === 'tuxedo') {
+    ctx.strokeStyle = b.belly; ctx.lineWidth = tailW * 0.92;
+    ctx.beginPath(); ctx.moveTo(-8, -1); ctx.lineTo(-20, 0); ctx.stroke();
+  }
+  // 头枕在前爪上
+  ctx.save();
+  ctx.translate(-16, -36 + br * 0.4);
+  ctx.rotate(-0.12);
+  drawHead(b, 26, 'sleep', t, false, whiteAmt);
+  ctx.restore();
+  // 前爪
+  ctx.fillStyle = b.coat === 'tuxedo' ? b.belly : b.belly;
+  ctx.beginPath(); ctx.ellipse(-8, -8, 11, 6, 0, 0, TAU); ctx.fill();
+}
+
+function drawLeg(x, col, b, far) {
+  ctx.fillStyle = col;
+  rr(x - 5, -30, 10, 30, 5); ctx.fill();
+  ctx.fillStyle = b.coat === 'tuxedo' ? b.belly : (far ? b.shade : b.base);
+  ctx.beginPath(); ctx.ellipse(x, -2, 6.5, 4.5, 0, 0, TAU); ctx.fill();
+}
+function drawCatSide(cat, b, pose, t, R, whiteAmt) {
+  const eating = pose === 'eat', littering = pose === 'litter';
+  const tailW = 9 + 6 * Math.min(1.25, b.fluffy || 0);
+  ctx.save();
+  ctx.scale(R.dir || 1, 1);
+  const sw = Math.sin(t * 9.5) * (eating || littering ? 0 : 7);
+  // 尾巴
+  const twag = Math.sin(t * 2.2) * 5;
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = b.base; ctx.lineWidth = tailW;
+  ctx.beginPath();
+  ctx.moveTo(-36, -44);
+  ctx.quadraticCurveTo(-58, -56, -54 - twag * 0.3, -84 + twag * 0.2);
+  ctx.stroke();
+  if (b.coat === 'tuxedo') {
+    ctx.strokeStyle = b.belly; ctx.lineWidth = tailW * 0.92;
+    ctx.beginPath(); ctx.moveTo(-55, -72); ctx.quadraticCurveTo(-55, -78, -54 - twag * 0.3, -84 + twag * 0.2); ctx.stroke();
+  } else if (b.stripe) {
+    ctx.strokeStyle = b.stripe; ctx.lineWidth = 4; ctx.setLineDash([3, 8]);
+    ctx.beginPath(); ctx.moveTo(-36, -44); ctx.quadraticCurveTo(-58, -56, -54 - twag * 0.3, -84 + twag * 0.2); ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  // 远侧腿
+  drawLeg(-26 - sw, b.shade, b, true);
+  drawLeg(26 + sw, b.shade, b, true);
+  // 身体
+  ctx.fillStyle = b.base;
+  ctx.beginPath(); ctx.ellipse(0, -42, 42, 23, 0, 0, TAU); ctx.fill();
+  // 肚皮
+  ctx.fillStyle = b.belly;
+  ctx.beginPath(); ctx.ellipse(0, -30, b.coat === 'tuxedo' ? 34 : 27, b.coat === 'tuxedo' ? 13 : 9, 0, 0, TAU); ctx.fill();
+  // 西伯利亚：走路时垂下来的长毛
+  if (b.shag) {
+    ctx.fillStyle = b.base;
+    for (const fx2 of [-28, -12, 4, 20]) {
+      ctx.beginPath();
+      ctx.moveTo(fx2 - 7, -24);
+      ctx.lineTo(fx2, -9);
+      ctx.lineTo(fx2 + 7, -24);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+  // 背纹
+  if (b.stripe) {
+    ctx.strokeStyle = b.stripe; ctx.lineWidth = 3.6; ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-22, -58); ctx.quadraticCurveTo(-18, -50, -19, -42);
+    ctx.moveTo(-6, -63); ctx.quadraticCurveTo(-2, -54, -3, -45);
+    ctx.moveTo(10, -62); ctx.quadraticCurveTo(14, -54, 13, -45);
+    ctx.stroke();
+  }
+  // 近侧腿
+  drawLeg(-16 + sw, b.base, b, false);
+  drawLeg(18 - sw, b.base, b, false);
+  // 头
+  ctx.save();
+  if (eating) { ctx.translate(48, -36 + Math.sin(t * 11) * 1.6); ctx.rotate(0.3); }
+  else if (littering) { ctx.translate(40, -56 + Math.sin(t * 14) * 0.8); ctx.rotate(0.1); }
+  else { ctx.translate(40, -66); }
+  drawHead(b, 23, (eating || littering) ? 'sleep' : 'open', t, !eating && !littering && R.blinkT > 0, whiteAmt);
+  ctx.restore();
+  ctx.restore();
+}
+
+function drawCat(cat, now) {
+  const R = rt[cat.id]; if (!R) return;
+  const b = BREED_BY_ID[cat.breed];
+  const ageMs = now - cat.bornAt;
+  const S = catScale(cat, now);
+  const whiteAmt = whiteAmtOf(ageMs);
+  ctx.save();
+  ctx.translate(R.x, R.y);
+  // 影子
+  ctx.fillStyle = 'rgba(70,50,30,0.16)';
+  ctx.beginPath();
+  ctx.ellipse(0, 2, (R.pose === 'walk' ? 44 : R.pose === 'sleep' ? 52 : 36) * S, 8 * S, 0, 0, TAU);
+  ctx.fill();
+  ctx.scale(S, S);
+  if (R.pose === 'walk' || R.pose === 'eat' || R.pose === 'litter') drawCatSide(cat, b, R.pose, state.time, R, whiteAmt);
+  else if (R.pose === 'sleep') drawCatLoaf(cat, b, state.time, R, whiteAmt);
+  else drawCatSit(cat, b, R.pose, state.time, R, whiteAmt);
+  ctx.restore();
+  // 选中的猫头顶小名牌
+  if (state.selected === cat.id) {
+    ctx.font = `700 12px ${FONT}`;
+    const tw = ctx.measureText(cat.name).width + 18;
+    const py = R.y - 150 * S - 6;
+    ctx.fillStyle = 'rgba(255,251,244,0.9)';
+    rr(R.x - tw / 2, py - 18, tw, 22, 11); ctx.fill();
+    ctx.fillStyle = INK; ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
+    ctx.fillText(cat.name, R.x, py - 2);
+  }
+}
+
+/* ---- 逗猫棒 / 粒子 ---- */
+function drawBall() {
+  const B = state.ball; if (!B) return;
+  // 影子
+  ctx.fillStyle = 'rgba(70,50,30,0.16)';
+  ctx.beginPath(); ctx.ellipse(B.x, B.y + 14, 13, 5, 0, 0, TAU); ctx.fill();
+  ctx.save();
+  ctx.translate(B.x, B.y);
+  ctx.rotate(B.rot || 0);
+  ctx.fillStyle = '#E8714F';
+  ctx.beginPath(); ctx.arc(0, 0, 12, 0, TAU); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,240,220,0.85)'; ctx.lineWidth = 2; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.arc(0, 0, 12, 0, TAU); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(-10, -5); ctx.quadraticCurveTo(0, 4, 10, 5); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(-6, 8); ctx.quadraticCurveTo(-2, -4, 7, -9); ctx.stroke();
+  ctx.fillStyle = 'rgba(255,255,255,0.5)';
+  ctx.beginPath(); ctx.arc(-4, -5, 2.6, 0, TAU); ctx.fill();
+  ctx.restore();
+}
+function drawFeather(now) {
+  const P = state.play; if (!P || now >= P.until) return;
+  const R = rt[P.catId]; if (!R) return;
+  const fx = R.x + R.dir * 58 + Math.sin(state.time * 2.4) * 30;
+  const fy = R.y - 112 + Math.sin(state.time * 3.3) * 18;
+  ctx.strokeStyle = 'rgba(90,70,50,0.4)'; ctx.lineWidth = 1.6;
+  ctx.beginPath(); ctx.moveTo(fx, fy); ctx.quadraticCurveTo(fx + 60, fy - 110, fx + 130, fy - 190); ctx.stroke();
+  ctx.save();
+  ctx.translate(fx, fy);
+  ctx.rotate(Math.sin(state.time * 5) * 0.3 + 0.5);
+  ctx.fillStyle = '#E8734A';
+  ctx.beginPath(); ctx.ellipse(0, -6, 6, 16, 0, 0, TAU); ctx.fill();
+  ctx.fillStyle = '#F6C453';
+  ctx.beginPath(); ctx.ellipse(0, 8, 4.5, 12, 0, 0, TAU); ctx.fill();
+  ctx.fillStyle = '#D9B36A';
+  ctx.beginPath(); ctx.arc(0, 22, 3.5, 0, TAU); ctx.fill();
+  ctx.restore();
+}
+function heartPath(cx, cy, s) {
+  ctx.beginPath();
+  ctx.moveTo(cx, cy + s * 0.4);
+  ctx.bezierCurveTo(cx - s, cy - s * 0.3, cx - s * 0.5, cy - s, cx, cy - s * 0.3);
+  ctx.bezierCurveTo(cx + s * 0.5, cy - s, cx + s, cy - s * 0.3, cx, cy + s * 0.4);
+  ctx.closePath();
+}
+function drawParticles() {
+  for (const p of particles) {
+    const k = p.t / p.life;
+    const a = clamp(1 - k, 0, 1);
+    if (p.type === 'heart') {
+      ctx.fillStyle = `rgba(232,106,130,${(a * 0.9).toFixed(3)})`;
+      heartPath(p.x, p.y, p.s);
+      ctx.fill();
+    } else if (p.type === 'zzz') {
+      ctx.font = `700 ${(14 + k * 9).toFixed(1)}px ${FONT}`;
+      ctx.fillStyle = `rgba(90,80,110,${(a * 0.75).toFixed(3)})`;
+      ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
+      ctx.fillText('z', p.x + k * 14, p.y - k * 16);
+    }
+  }
+}
+
+/* ===================== 10. 绘制：界面 ===================== */
+function text(str, x, y, size, color, align = 'left', weight = 600) {
+  ctx.font = `${weight} ${size}px ${FONT}`;
+  ctx.fillStyle = color;
+  ctx.textAlign = align;
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillText(str, x, y);
+}
+let modalHitStart = 0;   // 弹窗打开时：只认这之后登记的点击区，弹窗遮住底下的按钮就点不到
+function addHit(x, y, w, h, fn, modal) { hits.push({ x, y, w, h, fn, modal: !!modal }); }
+function hitTest(x, y, modalOnly) {
+  for (let i = hits.length - 1; i >= (modalOnly ? modalHitStart : 0); i--) {
+    const h = hits[i];
+    if (x >= h.x && x <= h.x + h.w && y >= h.y && y <= h.y + h.h) return h;
+  }
+  return null;
+}
+function mouseIn(x, y, w, h) { return state.mouse.x >= x && state.mouse.x <= x + w && state.mouse.y >= y && state.mouse.y <= y + h; }
+function drawBtn(label, x, y, w, h, style, fn, modal) {
+  const hover = mouseIn(x, y, w, h);
+  rr(x, y, w, h, 14);
+  if (style === 'primary') {
+    const g = ctx.createLinearGradient(x, y, x, y + h);
+    g.addColorStop(0, hover ? '#F8B865' : '#F2A64B');
+    g.addColorStop(1, hover ? '#E9993C' : '#E48F32');
+    ctx.fillStyle = g; ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.55)'; ctx.lineWidth = 1.2; ctx.stroke();
+    text(label, x + w / 2, y + h / 2 + 6, 17, '#FFF9F0', 'center', 800);
+  } else if (style === 'danger') {
+    ctx.fillStyle = hover ? '#F9E6E1' : '#F5DFD9'; ctx.fill();
+    ctx.strokeStyle = '#D98A7C'; ctx.lineWidth = 1.4; ctx.stroke();
+    text(label, x + w / 2, y + h / 2 + 5, 15, '#B05A4C', 'center', 700);
+  } else {
+    ctx.fillStyle = hover ? 'rgba(255,255,255,0.97)' : 'rgba(255,252,246,0.86)'; ctx.fill();
+    ctx.strokeStyle = 'rgba(150,120,90,0.38)'; ctx.lineWidth = 1.4; ctx.stroke();
+    text(label, x + w / 2, y + h / 2 + 5, 15, INK, 'center', 700);
+  }
+  if (fn) addHit(x, y, w, h, fn, modal);
+}
+function drawPill(str, cx, cy, size, color) {
+  ctx.font = `600 ${size}px ${FONT}`;
+  const w = ctx.measureText(str).width + 34, h = size + 18;
+  ctx.fillStyle = 'rgba(60,45,35,0.84)';
+  rr(cx - w / 2, cy - h / 2, w, h, h / 2); ctx.fill();
+  text(str, cx, cy + size * 0.36, size, color || '#FFF6E8', 'center', 600);
+}
+
+/* ---- 顶栏：猫牌 / 右上按钮 / 状态卡 / 动作栏 ---- */
+function drawTopBar() {
+  const narrow = isNarrow();
+  const cats = save.cats.filter(c => c.status === 'home' || c.status === 'left');
+  const slots = cats.length + (save.cats.length < MAX_CATS ? 1 : 0);
+  const sideW = narrow ? 66 : 0;                       // 窄屏右侧按钮列宽度
+  let x = narrow ? 8 : 16;
+  const y = narrow ? 8 : 14, chh = narrow ? 44 : 58;
+  const avail = narrow ? VW - 8 - sideW - 8 - 8 : 1e9;
+  const cw = narrow ? Math.max(64, Math.min(150, Math.floor((avail - (Math.max(1, slots) - 1) * 6) / Math.max(1, slots)))) : 160;
+  const gapX = narrow ? 6 : 10;
+  for (const c of cats) {
+    const isLeft = c.status === 'left';
+    const sel = !isLeft && state.selected === c.id;
+    ctx.save();
+    if (isLeft) ctx.globalAlpha = 0.62;
+    ctx.fillStyle = sel ? '#FFF8E8' : 'rgba(255,251,244,0.88)';
+    rr(x, y, cw, chh, narrow ? 13 : 16); ctx.fill();
+    ctx.strokeStyle = sel ? '#E39A3F' : PANEL_BD;
+    ctx.lineWidth = sel ? 2.4 : 1.2;
+    if (isLeft) ctx.setLineDash([5, 4]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    // 头像
+    const b = BREED_BY_ID[c.breed];
+    if (narrow) {
+      ctx.save(); ctx.translate(x + 21, y + chh / 2 + 1);
+      drawHead(b, 11.5, isLeft ? 'sleep' : 'open', state.time, false, whiteAmtOf(state.now - c.bornAt));
+      ctx.restore();
+      text(c.name, x + 38, y + chh / 2 + 5, 13, INK, 'left', 800);
+      if (isLeft) text('离家', x + cw - 6, y + chh / 2 + 4, 10.5, '#B05A4C', 'right', 600);
+    } else {
+      ctx.save();
+      ctx.translate(x + 30, y + 32);
+      drawHead(b, 16, isLeft ? 'sleep' : 'open', state.time, false, whiteAmtOf(state.now - c.bornAt));
+      ctx.restore();
+      text(c.name, x + 54, y + 26, 15, INK, 'left', 800);
+      text(isLeft ? '离家出走了' : fmtAge(state.now - c.bornAt), x + 54, y + 45, 11.5, isLeft ? '#B05A4C' : SUB, 'left', 500);
+    }
+    ctx.restore();
+    if (isLeft) addHit(x, y, cw, chh, () => toast(c.name + ' 离家出走了……也许哪天它会自己回来'));
+    else addHit(x, y, cw, chh, () => selectCat(c.id));
+    x += cw + gapX;
+  }
+  if (save.cats.length < MAX_CATS) {
+    const hover = mouseIn(x, y, cw, chh);
+    ctx.fillStyle = hover ? 'rgba(255,255,255,0.55)' : 'rgba(255,251,244,0.4)';
+    rr(x, y, cw, chh, narrow ? 13 : 16); ctx.fill();
+    ctx.setLineDash([6, 5]);
+    ctx.strokeStyle = 'rgba(150,120,90,0.5)'; ctx.lineWidth = 1.4; ctx.stroke();
+    ctx.setLineDash([]);
+    text(narrow ? '＋ 领养' : '＋ 再领养一只', x + cw / 2, y + (narrow ? chh / 2 + 4.5 : 35), narrow ? 12.5 : 13.5, INK, 'center', 600);
+    addHit(x, y, cw, chh, () => openAdopt(false));
+  }
+  if (narrow) {
+    // 右侧竖排：回忆簿 / 备份 / 静音
+    const bw = sideW, bh = 34, bxs = VW - 8 - bw;
+    drawTopBtn(bxs, 8, bw, bh, '回忆簿', () => openMemory(), false, 12.5, 11);
+    drawTopBtn(bxs, 46, bw, bh, '备份', () => { state.modal = 'backup'; sfxUi(); }, true, 12.5, 11);
+    const my = 84;
+    const mh = mouseIn(bxs, my, bw, bh);
+    ctx.fillStyle = mh ? 'rgba(255,255,255,0.97)' : 'rgba(255,251,244,0.86)';
+    rr(bxs, my, bw, bh, 11); ctx.fill();
+    ctx.strokeStyle = 'rgba(150,120,90,0.38)'; ctx.lineWidth = 1.4; ctx.stroke();
+    drawSpeakerIcon(bxs + bw / 2, my + bh / 2);
+    addHit(bxs, my, bw, bh, toggleMute);
+  } else {
+    // 右上按钮
+    const bw1 = 78, bw2 = 60, bw3 = 44, gap = 8, by = 14, bh = 38;
+    let bx = VW - 16 - (bw1 + bw2 + bw3 + gap * 2);
+    drawTopBtn(bx, by, bw1, bh, '回忆簿', () => openMemory());
+    bx += bw1 + gap;
+    drawTopBtn(bx, by, bw2, bh, '备份', () => { state.modal = 'backup'; sfxUi(); }, true);
+    bx += bw2 + gap;
+    // 静音
+    const mh = mouseIn(bx, by, bw3, bh);
+    ctx.fillStyle = mh ? 'rgba(255,255,255,0.97)' : 'rgba(255,251,244,0.86)';
+    rr(bx, by, bw3, bh, 14); ctx.fill();
+    ctx.strokeStyle = 'rgba(150,120,90,0.38)'; ctx.lineWidth = 1.4; ctx.stroke();
+    drawSpeakerIcon(bx + bw3 / 2, by + bh / 2);
+    addHit(bx, by, bw3, bh, toggleMute);
+  }
+}
+function drawTopBtn(x, y, w, h, label, fn, modal, fs, rad) {
+  const hover = mouseIn(x, y, w, h);
+  ctx.fillStyle = hover ? 'rgba(255,255,255,0.97)' : 'rgba(255,251,244,0.86)';
+  rr(x, y, w, h, rad || 14); ctx.fill();
+  ctx.strokeStyle = 'rgba(150,120,90,0.38)'; ctx.lineWidth = 1.4; ctx.stroke();
+  text(label, x + w / 2, y + h / 2 + (fs ? fs * 0.36 : 5), fs || 14, INK, 'center', 700);
+  addHit(x, y, w, h, fn, modal);
+}
+function drawSpeakerIcon(cx, cy) {
+  ctx.fillStyle = INK;
+  ctx.beginPath();
+  ctx.moveTo(cx - 9, cy - 3); ctx.lineTo(cx - 4, cy - 3); ctx.lineTo(cx + 2, cy - 8);
+  ctx.lineTo(cx + 2, cy + 8); ctx.lineTo(cx - 4, cy + 3); ctx.lineTo(cx - 9, cy + 3);
+  ctx.closePath(); ctx.fill();
+  ctx.lineCap = 'round';
+  if (!au.muted) {
+    ctx.strokeStyle = INK; ctx.lineWidth = 1.8;
+    ctx.beginPath(); ctx.arc(cx + 3, cy, 4.5, -0.85, 0.85); ctx.stroke();
+    ctx.beginPath(); ctx.arc(cx + 3, cy, 8, -0.85, 0.85); ctx.stroke();
+  } else {
+    ctx.strokeStyle = '#C8604F'; ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(cx + 4, cy - 5); ctx.lineTo(cx + 12, cy + 5);
+    ctx.moveTo(cx + 12, cy - 5); ctx.lineTo(cx + 4, cy + 5);
+    ctx.stroke();
+  }
+}
+function drawStatusCard() {
+  const c = selectedCat();
+  if (!c) return;
+  const narrow = isNarrow();
+  const x = narrow ? 8 : 16, y = narrow ? 58 : 82, w = narrow ? VW - 90 : 256, h = narrow ? 80 : 98;
+  ctx.fillStyle = 'rgba(255,251,244,0.9)';
+  rr(x, y, w, h, 16); ctx.fill();
+  ctx.strokeStyle = PANEL_BD; ctx.lineWidth = 1.2; ctx.stroke();
+  const b = BREED_BY_ID[c.breed];
+  const T = traitOf(c);
+  text(c.name, x + 12, y + (narrow ? 22 : 25), narrow ? 14.5 : 16, INK, 'left', 800);
+  text(c.name.length >= 5 ? T.trait : b.name + ' · ' + T.trait, x + w - 12, y + (narrow ? 21 : 24), narrow ? 10.5 : 11.5, SUB, 'right', 500);
+  const rows = [
+    ['饱食', c.full, '#E8A04A'],
+    ['心情', c.mood, '#6FB07A'],
+    ['好感', c.bond, '#E07A93'],
+  ];
+  rows.forEach((rw, i) => {
+    const ry = y + (narrow ? 39 : 47) + i * (narrow ? 15 : 18);
+    text(rw[0], x + 12, ry + 4, narrow ? 11.5 : 12, SUB, 'left', 600);
+    const bx = x + (narrow ? 40 : 50), bw = narrow ? w - 40 - 12 - 68 : 112, bh = narrow ? 8 : 9;
+    ctx.fillStyle = 'rgba(120,95,70,0.14)';
+    rr(bx, ry - 6 + (narrow ? 0.5 : 0), bw, bh, 4); ctx.fill();
+    const fw = Math.max(0, bw * clamp(rw[1] / 100, 0, 1));
+    if (fw > 1) { ctx.fillStyle = rw[2]; rr(bx, ry - 6 + (narrow ? 0.5 : 0), fw, bh, 4); ctx.fill(); }
+    if (i === 2) text(Math.floor(rw[1]) + ' ' + affLevel(rw[1]), x + w - 12, ry + 4, narrow ? 11 : 11.5, INK, 'right', 700);
+    else text(String(Math.round(rw[1])), x + w - 12, ry + 4, narrow ? 11.5 : 12, INK, 'right', 700);
+  });
+}
+
+function drawActionBar() {
+  const narrow = isNarrow();
+  const items = [
+    { id: 'feed', label: '倒猫粮', sub: '碗里 ' + save.bowl + '/' + BOWL_MAX + ' 份', fn: doFeed, off: !homeCats().length || save.bowl >= BOWL_MAX },
+    { id: 'play', label: '逗猫棒', sub: '陪它玩一会儿', fn: doPlay, off: !selectedCat() },
+    { id: 'ball', label: '小球', sub: '滚来滚去', fn: doBall, off: !selectedCat() },
+    { id: 'pet', label: '摸摸', sub: '顺顺毛', fn: doPet, off: !selectedCat() },
+    { id: 'scoop', label: '铲猫砂', sub: '脏 ' + Math.round(save.litter) + '%', fn: doScoop, off: save.litter <= 3 },
+  ];
+  const gap = narrow ? 8 : 10;
+  const bw = narrow ? Math.floor((VW - 16 - gap * (items.length - 1)) / items.length) : 116;
+  const bh = narrow ? 66 : 72;
+  const x0 = (VW - (bw * items.length + gap * (items.length - 1))) / 2, y0 = narrow ? VH - 10 - bh : VH - 90;
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    const x = x0 + i * (bw + gap);
+    const hover = !it.off && mouseIn(x, y0, bw, bh);
+    ctx.save();
+    ctx.globalAlpha = it.off ? 0.45 : 1;
+    ctx.fillStyle = hover ? '#FFFFFF' : 'rgba(255,251,244,0.9)';
+    rr(x, y0, bw, bh, narrow ? 14 : 16); ctx.fill();
+    ctx.strokeStyle = hover ? '#E39A3F' : PANEL_BD; ctx.lineWidth = hover ? 2 : 1.2; ctx.stroke();
+    const cx = x + bw / 2, cy = y0 + (narrow ? 23 : 25);
+    const ik = narrow ? 0.84 : 1;
+    ctx.save(); ctx.translate(cx, cy); ctx.scale(ik, ik); ctx.translate(-cx, -cy);
+    if (it.id === 'feed') iconBowl(cx, cy);
+    else if (it.id === 'play') iconFeather(cx, cy);
+    else if (it.id === 'ball') iconBall(cx, cy);
+    else if (it.id === 'pet') { ctx.fillStyle = '#E07A93'; heartPath(cx, cy + 1, 11); ctx.fill(); }
+    else iconScoop(cx, cy);
+    ctx.restore();
+    text(it.label, cx, y0 + (narrow ? 50 : 52), narrow ? 12.5 : 14, INK, 'center', 700);
+    if (!narrow) text(it.sub, cx, y0 + 66, 10.5, SUB, 'center', 500);
+    ctx.restore();
+    if (!it.off) addHit(x, y0, bw, bh, it.fn);
+  }
+}
+function iconBall(cx, cy) {
+  ctx.fillStyle = '#E8714F';
+  ctx.beginPath(); ctx.arc(cx, cy, 12, 0, TAU); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,240,220,0.9)'; ctx.lineWidth = 2; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.arc(cx, cy, 12, 0, TAU); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(cx - 10, cy - 5); ctx.quadraticCurveTo(cx, cy + 4, cx + 10, cy + 5); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(cx - 6, cy + 8); ctx.quadraticCurveTo(cx - 2, cy - 4, cx + 7, cy - 9); ctx.stroke();
+}
+function iconBowl(cx, cy) {
+  ctx.fillStyle = '#7FB3C9';
+  ctx.beginPath();
+  ctx.moveTo(cx - 15, cy - 2);
+  ctx.quadraticCurveTo(cx - 13, cy + 12, cx - 7, cy + 12);
+  ctx.lineTo(cx + 7, cy + 12);
+  ctx.quadraticCurveTo(cx + 13, cy + 12, cx + 15, cy - 2);
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#9A6A38';
+  ctx.beginPath(); ctx.ellipse(cx - 5, cy - 3, 4.5, 3, 0, 0, TAU); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(cx + 5, cy - 3, 4.5, 3, 0, 0, TAU); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(cx, cy - 6, 4.5, 3, 0, 0, TAU); ctx.fill();
+}
+function iconFeather(cx, cy) {
+  ctx.strokeStyle = '#B08A5A'; ctx.lineWidth = 2; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(cx - 12, cy + 12); ctx.lineTo(cx + 6, cy - 8); ctx.stroke();
+  ctx.save();
+  ctx.translate(cx + 8, cy - 9);
+  ctx.rotate(0.75);
+  ctx.fillStyle = '#E8734A';
+  ctx.beginPath(); ctx.ellipse(0, -4, 5, 12, 0, 0, TAU); ctx.fill();
+  ctx.fillStyle = '#F6C453';
+  ctx.beginPath(); ctx.ellipse(0, 6, 4, 8, 0, 0, TAU); ctx.fill();
+  ctx.restore();
+}
+function iconScoop(cx, cy) {
+  ctx.strokeStyle = '#8E7C6B'; ctx.lineWidth = 2.6; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(cx + 12, cy - 12); ctx.lineTo(cx - 2, cy + 2); ctx.stroke();
+  ctx.fillStyle = '#A9C3D6';
+  ctx.beginPath(); ctx.ellipse(cx - 7, cy + 8, 9, 6.5, -0.7, 0, TAU); ctx.fill();
+  ctx.strokeStyle = 'rgba(70,55,40,0.4)'; ctx.lineWidth = 1.4;
+  ctx.beginPath(); ctx.moveTo(cx - 11, cy + 5); ctx.lineTo(cx - 4, cy + 10); ctx.stroke();
+}
+
+/* ---- 弹窗：共用底 ---- */
+function modalBox(cw, ch) {
+  const cx = (VW - cw) / 2, cy = Math.max(8, (VH - ch) / 2 - 4);
+  ctx.fillStyle = 'rgba(45,34,24,0.45)';
+  ctx.fillRect(0, 0, VW, VH);
+  ctx.fillStyle = 'rgba(252,247,238,0.98)';
+  rr(cx, cy, cw, ch, 22); ctx.fill();
+  ctx.strokeStyle = 'rgba(150,120,90,0.3)'; ctx.lineWidth = 1.4;
+  rr(cx, cy, cw, ch, 22); ctx.stroke();
+  return { cx, cy };
+}
+
+/* ---- 领养弹窗 ---- */
+function adoptLayout() {
+  const narrow = isNarrow();
+  if (narrow) {
+    const cw = Math.min(420, VW - 16), pad = 14, gap = 8, cols = 2;
+    const rows = Math.ceil(BREEDS.length / cols);
+    const cardW = Math.floor((cw - pad * 2 - gap * (cols - 1)) / cols);
+    const top = 54, nameH = 44, btnH = 46, mid = 12, n2b = 12, bot = 12;
+    const availH = VH - 16;
+    const cardH = clamp(Math.floor((availH - top - nameH - btnH - mid - n2b - bot - gap * (rows - 1)) / rows), 92, 136);
+    const ch = top + rows * cardH + gap * (rows - 1) + mid + nameH + n2b + btnH + bot;
+    const cx = (VW - cw) / 2, cy = Math.max(8, (VH - ch) / 2 - 4);
+    const gridY = cy + top;
+    const nameY = gridY + rows * cardH + gap * (rows - 1) + mid;
+    const btnY = nameY + nameH + n2b;
+    const inner = cw - pad * 2, randW = 60;
+    const inputW = inner - 44 - 6 - randW - 6;
+    const nameRect = { x: cx + pad + 44, y: nameY + 1, w: inputW, h: 44 };
+    const randRect = { x: cx + pad + 44 + inputW + 6, y: nameY + 1, w: randW, h: 44 };
+    return { narrow, cw, ch, cx, cy, pad, gap, cardW, cardH, gridY, nameY, cols, btnY, nameRect, randRect };
+  }
+  const cw = Math.min(824, VW - 24), ch = 572;
+  const cx = (VW - cw) / 2, cy = Math.max(8, (VH - ch) / 2 - 4);
+  const pad = 26, gap = 12, cardW = Math.floor((cw - pad * 2 - gap * 3) / 4), cardH = 172;
+  const gridY = cy + 74;
+  const nameY = gridY + cardH * 2 + gap + 14;
+  const nameRect = { x: cx + pad + 52, y: nameY + 2, w: 244, h: 44 };
+  const randRect = { x: cx + pad + 310, y: nameY + 2, w: 68, h: 44 };
+  const btnY = cy + ch - 66;
+  return { narrow, cw, ch, cx, cy, pad, gap, cardW, cardH, gridY, nameY, cols: 4, btnY, nameRect, randRect };
+}
+function drawAdoptModal() {
+  const L = adoptLayout();
+  const { narrow, cx, cy, cw, ch, pad, gap, cardW, cardH, gridY, nameY, cols } = L;
+  ctx.fillStyle = 'rgba(45,34,24,0.45)';
+  ctx.fillRect(0, 0, VW, VH);
+  ctx.fillStyle = 'rgba(252,247,238,0.985)';
+  rr(cx, cy, cw, ch, 22); ctx.fill();
+  ctx.strokeStyle = 'rgba(150,120,90,0.3)'; ctx.lineWidth = 1.4;
+  rr(cx, cy, cw, ch, 22); ctx.stroke();
+  text('领养一只小猫', cx + pad, cy + (narrow ? 36 : 44), narrow ? 20 : 24, INK, 'left', 800);
+  text('挑一种花色，再给它起个名字', cx + cw - pad, cy + (narrow ? 35 : 42), narrow ? 11.5 : 13, SUB, 'right', 500);
+  // 八张花色卡
+  for (let i = 0; i < BREEDS.length; i++) {
+    const b = BREEDS[i];
+    const col = i % cols, row = Math.floor(i / cols);
+    const x = cx + pad + col * (cardW + gap), y = gridY + row * (cardH + gap);
+    const sel = state.adopt.breed === b.id;
+    const hover = mouseIn(x, y, cardW, cardH);
+    ctx.fillStyle = sel ? '#FFF4DE' : hover ? 'rgba(255,255,255,0.95)' : 'rgba(255,255,255,0.55)';
+    rr(x, y, cardW, cardH, narrow ? 13 : 16); ctx.fill();
+    ctx.strokeStyle = sel ? '#E39A3F' : 'rgba(150,120,90,0.25)';
+    ctx.lineWidth = sel ? 2.6 : 1.2;
+    ctx.stroke();
+    // 预览：坐姿（幼猫比例，按花色体型缩放）
+    ctx.save();
+    ctx.translate(x + cardW / 2, y + cardH - (narrow ? 40 : 46));
+    const pvS = clamp((cardH - 54) / 155, 0.26, 0.62) * (b.size || 1);
+    ctx.scale(pvS, pvS);
+    drawCatSit({ breed: b.id }, b, 'sit', 0, { x: 0, blinkT: 0, pose: 'sit' }, 0);
+    ctx.restore();
+    text(b.name, x + cardW / 2, y + cardH - (narrow ? 22 : 26), narrow ? 13.5 : 14.5, INK, 'center', 800);
+    text(b.tag, x + cardW / 2, y + cardH - (narrow ? 8 : 9), narrow ? 10 : 10.5, SUB, 'center', 500);
+    addHit(x, y, cardW, cardH, () => { state.adopt.breed = b.id; sfxUi(); }, true);
+  }
+  // 名字行
+  const nr = L.nameRect, rd = L.randRect;
+  text('名字', cx + pad, nameY + (narrow ? 28 : 27), narrow ? 14 : 15, INK, 'left', 700);
+  // 输入框占位（真正的输入框是 DOM input，盖在这个位置）
+  ctx.fillStyle = '#FFFDF8';
+  rr(nr.x, nr.y, nr.w, nr.h, 12); ctx.fill();
+  ctx.strokeStyle = 'rgba(150,120,90,0.35)'; ctx.lineWidth = 1.4; ctx.stroke();
+  drawBtn('随机', rd.x, rd.y, rd.w, rd.h, 'plain', () => { nameInput.value = randomName(); sfxUi(); }, true);
+  if (!narrow) text('最多 8 个字', cx + pad + 396, nameY + 30, 12, SUB, 'left', 500);
+  // 按钮
+  const by = L.btnY;
+  if (narrow) {
+    const inner = cw - pad * 2, w2 = Math.floor((inner - 10) / 2);
+    drawBtn('带它回家', cx + pad, by, w2, 46, 'primary', confirmAdopt, true);
+    drawBtn('再想想', cx + pad + inner - w2, by, w2, 46, 'plain', () => closeModal(), true);
+  } else {
+    drawBtn('带它回家', cx + cw / 2 - 182, by, 178, 48, 'primary', confirmAdopt, true);
+    drawBtn('再想想', cx + cw / 2 + 12, by, 170, 48, 'plain', () => closeModal(), true);
+  }
+}
+function syncNameInput() {
+  if (state.modal === 'adopt') {
+    const L = adoptLayout();
+    nameInput.style.display = 'block';
+    nameInput.style.left = L.nameRect.x + 'px';
+    nameInput.style.top = (L.nameRect.y + 1) + 'px';
+    nameInput.style.width = L.nameRect.w + 'px';
+    nameInput.style.height = '42px';
+    nameInput.style.fontSize = (L.narrow ? 16 : 17) + 'px';
+  } else if (nameInput.style.display !== 'none') {
+    nameInput.style.display = 'none';
+  }
+}
+function openAdopt(first) {
+  if (save.cats.length >= MAX_CATS) { toast('家里最多住三只猫'); return; }
+  state.adopt.breed = BREEDS[Math.floor(Math.random() * BREEDS.length)].id;
+  state.adopt.first = !!first;
+  state.modal = 'adopt';
+  nameInput.value = randomName();
+  sfxUi();
+  setTimeout(() => { try { nameInput.focus(); nameInput.select(); } catch (e) {} }, 60);
+}
+function confirmAdopt() {
+  if (state.modal !== 'adopt') return;
+  if (save.cats.length >= MAX_CATS) { toast('家里最多住三只猫'); closeModal(); return; }
+  if (!BREED_BY_ID[state.adopt.breed]) { toast('先挑一种花色'); return; }
+  let name = String(nameInput.value || '').trim().slice(0, 8);
+  if (!name) name = randomName();
+  const now = Date.now();
+  const cat = {
+    id: 'c' + (save.nextId++),
+    name, breed: state.adopt.breed,
+    bornAt: now, stageIdx: 0,
+    lifespanMs: Math.round(rand(LIFE_MIN_Y, LIFE_MAX_Y) * 365.25 * DAY),
+    full: 85, mood: 88, bond: Math.round(rand(4, 6)),   // 好感初始只有 5 左右
+    status: 'home', left: null, endAt: null,
+  };
+  save.cats.push(cat);
+  save.started = true;
+  addLog(save, now, '领养了 ' + name);
+  state.selected = cat.id;
+  save.selected = cat.id;
+  createRuntime(cat);
+  state.modal = '';
+  try { nameInput.blur(); } catch (e) {}
+  sfxMeow(); sfxChime();
+  toast('欢迎 ' + name + ' 回家');
+  persist(true);
+  saveDirty = false;
+}
+
+/* ---- 事件报告弹窗 ---- */
+function reportLayout(R) {
+  const narrow = isNarrow();
+  const cw = Math.min(narrow ? VW - 18 : 580, VW - 16);
+  const padX = narrow ? 12 : 26;
+  const innerW = cw - padX * 2;
+  const tx = narrow ? 66 : 74;
+  const maxTW = innerW - tx - 12;
+  const mainFS = narrow ? 15 : 16.5, subFS = narrow ? 11.5 : 12;
+  const mainLH = narrow ? 21 : 23, subLH = narrow ? 16.5 : 18;
+  const items = R.rows.map(row => {
+    const main = wrapLines(row.main, maxTW, mainFS, 800);
+    const sub = wrapLines(row.sub, maxTW, subFS, 500);
+    const h = Math.max(narrow ? 62 : 74, 14 + main.length * mainLH + 4 + sub.length * subLH + 12);
+    return { row, main, sub, h };
+  });
+  const headH = narrow ? 60 : 74, btnH = 44, bot = 14, gap = narrow ? 8 : 10;
+  let ch = headH + items.reduce((a, it) => a + it.h + gap, 0) + 8 + btnH + bot;
+  ch = Math.min(ch, VH - 16);
+  return { narrow, cw, ch, padX, innerW, tx, mainFS, subFS, mainLH, subLH, items, headH, btnH, bot, gap };
+}
+function drawReportModal() {
+  const R = state.report; if (!R) return;
+  const L = reportLayout(R);
+  const { narrow, cw, ch, padX, innerW, tx, mainFS, subFS, mainLH, subLH, items, gap } = L;
+  const { cx, cy } = modalBox(cw, ch);
+  text(R.title, cx + cw / 2, cy + (narrow ? 38 : 48), narrow ? 20 : 23, INK, 'center', 800);
+  let y = cy + L.headH;
+  items.forEach(it => {
+    const x = cx + padX;
+    ctx.fillStyle = 'rgba(255,255,255,0.6)';
+    rr(x, y, innerW, it.h, 16); ctx.fill();
+    ctx.save();
+    ctx.translate(x + (narrow ? 32 : 38), y + it.h / 2 + 1);
+    drawHead(BREED_BY_ID[it.row.breed], narrow ? 19 : 21, 'open', state.time, false, 0.3);
+    ctx.restore();
+    const blockH = it.main.length * mainLH + 4 + it.sub.length * subLH;
+    let ty = y + Math.max(8, (it.h - blockH) / 2) + mainFS * 0.84;
+    it.main.forEach((s, i) => text(s, x + tx, ty + i * mainLH, mainFS, INK, 'left', 800));
+    const sy = ty + it.main.length * mainLH + 4 + subFS * 0.84;
+    it.sub.forEach((s, i) => text(s, x + tx, sy + i * subLH, subFS, SUB, 'left', 500));
+    y += it.h + gap;
+  });
+  drawBtn('知道了', cx + cw / 2 - 80, cy + ch - 58, 160, 44, 'primary', () => closeModal(), true);
+}
+
+/* ---- 回忆簿弹窗：现在的猫 / 回忆簿 / 生活小记 / 大事记 ---- */
+function memoryLayout() {
+  const narrow = isNarrow();
+  const cw = Math.min(narrow ? VW - 16 : 740, VW - 16);
+  const padX = narrow ? 14 : 32;
+  const rw = cw - padX * 2;
+  const headH = narrow ? 64 : 74;
+  const rows = [];
+  const cats = homeCats();
+  const mems = save.memories.slice(-3).reverse();
+  const lifes = save.log.filter(l => l.k === 'life').slice(-8).reverse();
+  const majors = save.log.filter(l => l.k !== 'life').slice(-4).reverse();
+  const endWord = m => (m.endType === 'passed' ? '在睡梦里老去' : '走失');
+
+  rows.push({ t: 'label', s: '现在的猫', h: 28 });
+  if (!cats.length) rows.push({ t: 'note', s: '家里现在没有猫。', color: INK, h: narrow ? 30 : 32 });
+  for (const c of cats) {
+    if (narrow) {
+      const lines = wrapLines('到家于 ' + fmtDate(c.bornAt) + ' · 现在 ' + fmtAge(state.now - c.bornAt), rw - 44, 11.5, 500);
+      rows.push({ t: 'cat', c, lines, h: 26 + lines.length * 16 + 6 });
+    } else rows.push({ t: 'cat', c, lines: [], h: 46 });
+  }
+  rows.push({ t: 'label', s: '回忆簿', h: 28 });
+  if (!mems.length) rows.push({ t: 'note', s: '还没有离别记录。希望这一天越晚越好。', color: SUB, h: narrow ? 30 : 32 });
+  for (const m of mems) {
+    if (narrow) {
+      const lines = wrapLines(endWord(m) + ' · 陪伴 ' + fmtLifespan(m.endedAt - m.bornAt) + ' · ' + fmtDate(m.endedAt), rw - 44, 11.5, 500);
+      rows.push({ t: 'mem', m, lines, h: 26 + lines.length * 16 + 6 });
+    } else rows.push({ t: 'mem', m, lines: [], h: 46 });
+  }
+  rows.push({ t: 'label', s: '生活小记', h: 28 });
+  if (!lifes.length) rows.push({ t: 'note', s: '还没有什么日常记录。多陪陪它们，小记会自己长出来。', color: SUB, h: narrow ? 28 : 32 });
+  for (const l of lifes) {
+    if (narrow) {
+      const lines = wrapLines(l.text, rw - 48, 13, 500);
+      rows.push({ t: 'log', l, lines, h: lines.length * 18 + 6 });
+    } else {
+      const lines = wrapLines(l.text, rw - 68, 13.5, 500);
+      rows.push({ t: 'log', l, lines, h: Math.max(26, lines.length * 19 + 7) });
+    }
+  }
+  rows.push({ t: 'label', s: '大事记', h: 28 });
+  if (!majors.length) rows.push({ t: 'note', s: '还没有发生什么大事。', color: SUB, h: narrow ? 28 : 32 });
+  for (const l of majors) {
+    if (narrow) {
+      const lines = wrapLines(l.text, rw - 48, 13, 500);
+      rows.push({ t: 'log', l, lines, h: lines.length * 18 + 6 });
+    } else {
+      const lines = wrapLines(l.text, rw - 68, 13.5, 500);
+      rows.push({ t: 'log', l, lines, h: Math.max(26, lines.length * 19 + 7) });
+    }
+  }
+  // 按屏幕高度截取能放下的条目
+  const footerH = 62;
+  const maxBody = VH - 16 - headH - footerH;
+  const vis = [];
+  let used = 0, cut = 0;
+  for (const r of rows) {
+    if (used + r.h <= maxBody) { vis.push(r); used += r.h; }
+    else if (r.t !== 'label' && r.t !== 'note') cut++;
+  }
+  while (vis.length && vis[vis.length - 1].t === 'label') vis.pop();
+  const msg = cut > 0 ? '屏幕放不下，还有 ' + cut + ' 条更早的记录' + (narrow ? '，在电脑上打开能看到。' : '。') : '';
+  let ch = headH + used + (msg ? 22 : 0) + footerH;
+  ch = clamp(ch, 200, VH - 16);
+  return { narrow, cw, ch, padX, rw, headH, vis, msg };
+}
+function drawMemoryModal() {
+  const L = memoryLayout();
+  const { narrow, cw, ch, padX, rw, vis, headH, msg } = L;
+  const { cx, cy } = modalBox(cw, ch);
+  const px = cx + padX;
+  text('回忆簿', px, cy + (narrow ? 37 : 42), narrow ? 20 : 23, INK, 'left', 800);
+  text('猫在家 · ' + fmtDate(state.now), cx + cw - padX, cy + (narrow ? 35 : 40), narrow ? 11 : 12.5, SUB, 'right', 500);
+  let y = cy + headH;
+  const div = (yy) => {
+    ctx.strokeStyle = 'rgba(150,120,90,0.14)'; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(px, yy); ctx.lineTo(px + rw, yy); ctx.stroke();
+  };
+  for (const r of vis) {
+    if (r.t === 'label') { text(r.s, px, y + (narrow ? 20 : 19), 12.5, SUB, 'left', 700); y += r.h; continue; }
+    if (r.t === 'note') { text(r.s, px + 6, y + (narrow ? 19 : 21), narrow ? 12.5 : 13.5, r.color, 'left', 500); y += r.h; continue; }
+    if (r.t === 'cat') {
+      const c = r.c, b = BREED_BY_ID[c.breed];
+      if (narrow) {
+        ctx.save(); ctx.translate(px + 18, y + 20); drawHead(b, 13, 'open', state.time, false, whiteAmtOf(state.now - c.bornAt)); ctx.restore();
+        text(c.name, px + 40, y + 22, 14.5, INK, 'left', 800);
+        text(b.name, px + 40 + ctx.measureText(c.name).width + 10, y + 22, 11.5, SUB, 'left', 500);
+        r.lines.forEach((s, i) => text(s, px + 40, y + 40 + i * 16, 11.5, SUB, 'left', 500));
+        div(y + r.h - 2);
+      } else {
+        ctx.save(); ctx.translate(px + 20, y + 23); drawHead(b, 15, 'open', state.time, false, whiteAmtOf(state.now - c.bornAt)); ctx.restore();
+        text(c.name, px + 46, y + 28, 15, INK, 'left', 800);
+        text(b.name, px + 46 + ctx.measureText(c.name).width + 22, y + 28, 11.5, SUB, 'left', 500);
+        text('到家于 ' + fmtDate(c.bornAt) + ' · 现在 ' + fmtAge(state.now - c.bornAt), px + rw, y + 28, 12, SUB, 'right', 500);
+        div(y + r.h - 2);
+      }
+      y += r.h; continue;
+    }
+    if (r.t === 'mem') {
+      const m = r.m, b = BREED_BY_ID[m.breed];
+      ctx.save(); ctx.globalAlpha = 0.62;
+      if (narrow) { ctx.translate(px + 18, y + 20); drawHead(b, 13, 'sleep', state.time, false, 0.5); }
+      else { ctx.translate(px + 20, y + 23); drawHead(b, 15, 'sleep', state.time, false, 0.5); }
+      ctx.restore();
+      if (narrow) {
+        text(m.name, px + 40, y + 22, 14.5, INK, 'left', 800);
+        text(b.name, px + 40 + ctx.measureText(m.name).width + 10, y + 22, 11.5, SUB, 'left', 500);
+        r.lines.forEach((s, i) => text(s, px + 40, y + 40 + i * 16, 11.5, SUB, 'left', 500));
+      } else {
+        text(m.name, px + 46, y + 28, 15, INK, 'left', 800);
+        text(b.name + ' · 陪伴 ' + fmtLifespan(m.endedAt - m.bornAt) + ' · ' + (m.endType === 'passed' ? '在睡梦里老去' : '走失'), px + 46 + ctx.measureText(m.name).width + 22, y + 28, 12, SUB, 'left', 500);
+        text(fmtDate(m.endedAt), px + rw, y + 28, 12, SUB, 'right', 500);
+      }
+      y += r.h; continue;
+    }
+    if (r.t === 'log') {
+      const l = r.l;
+      if (narrow) {
+        text(fmtMD(l.t), px + 2, y + 14, 11, SUB, 'left', 600);
+        r.lines.forEach((s, i) => text(s, px + 46, y + 14 + i * 18, 13, INK, 'left', 500));
+      } else {
+        text(fmtMD(l.t), px + 8, y + 17, 12.5, SUB, 'left', 600);
+        r.lines.forEach((s, i) => text(s, px + 66, y + 17 + i * 19, 13.5, INK, 'left', 500));
+      }
+      y += r.h;
+    }
+  }
+  if (msg) text(msg, cx + cw / 2, y + 14, narrow ? 11 : 11.5, SUB, 'center', 500);
+  drawBtn('关闭', cx + cw / 2 - 70, cy + ch - 54, 140, 40, 'plain', () => closeModal(), true);
+}
+function openMemory() { state.modal = 'memory'; sfxUi(); }
+
+/* ---- 备份弹窗 ---- */
+function drawBackupModal() {
+  const narrow = isNarrow();
+  const cw = Math.min(560, VW - 24);
+  const padX = narrow ? 16 : 30, tw = cw - padX * 2;
+  const fs = narrow ? 13 : 13.5, lh = narrow ? 20.5 : 22;
+  const paras = [
+    ['存档只保存在这个浏览器里。换浏览器、清理浏览器数据，或者把 HTML 文件挪了位置，都可能让猫找不到家。', INK, 500],
+    ['定期导出一份备份文件收好，是最稳妥的办法。', INK, 500],
+    ['换到手机或别的设备：先在那边用浏览器打开这个游戏，再用「导入备份」恢复。', '#8A6A3E', 600],
+    ['备份文件里包含：所有猫的年龄、状态、回忆簿和大事记。', SUB, 500],
+  ];
+  const blocks = paras.map(p => ({ lines: wrapLines(p[0], tw, fs, p[2]), color: p[1], weight: p[2] }));
+  let bodyH = 0;
+  blocks.forEach((b, i) => { bodyH += b.lines.length * lh + (i === blocks.length - 1 ? 0 : 5); });
+  const footLines = wrapLines('把这个文件放到 GitHub Pages 上或者别挪位置，存档会更稳。', tw, 11.5, 500);
+  const headerH = narrow ? 58 : 70;
+  const btnArea = narrow ? 46 + 10 + 40 : 46;
+  const ch = headerH + bodyH + 14 + btnArea + 12 + footLines.length * 17 + 14;
+  const { cx, cy } = modalBox(cw, ch);
+  text('备份与恢复', cx + padX, cy + (narrow ? 36 : 46), narrow ? 20 : 22, INK, 'left', 800);
+  let y = cy + headerH;
+  blocks.forEach(b => {
+    b.lines.forEach((s, i) => text(s, cx + padX, y + 15 + i * lh, fs, b.color, 'left', b.weight));
+    y += b.lines.length * lh + 5;
+  });
+  y += 9;
+  if (narrow) {
+    const w2 = Math.floor((tw - 10) / 2);
+    drawBtn('导出备份', cx + padX, y, w2, 46, 'primary', exportSave, true);
+    drawBtn('导入备份', cx + padX + tw - w2, y, w2, 46, 'plain', () => fileInput.click(), true);
+    drawBtn('关闭', cx + cw / 2 - 60, y + 56, 120, 40, 'plain', () => closeModal(), true);
+  } else {
+    drawBtn('导出备份', cx + padX, y, 160, 46, 'primary', exportSave, true);
+    drawBtn('导入备份', cx + padX + 174, y, 160, 46, 'plain', () => fileInput.click(), true);
+    drawBtn('关闭', cx + cw - padX - 80, y, 80, 46, 'plain', () => closeModal(), true);
+  }
+  y += btnArea + 12;
+  footLines.forEach((s, i) => text(s, cx + padX, y + 13 + i * 17, 11.5, SUB, 'left', 500));
+}
+function drawImportConfirmModal() {
+  const sv = state.pendingImport; if (!sv) return;
+  const narrow = isNarrow();
+  const cw = Math.min(560, VW - 24);
+  const padX = narrow ? 16 : 30, tw = cw - padX * 2;
+  const names = sv.cats.map(c => c.name + '（' + BREED_BY_ID[c.breed].name + '）').join('、');
+  const l1 = wrapLines('备份里有 ' + sv.cats.length + ' 只猫' + (names ? '：' + names : ''), tw, narrow ? 13.5 : 14, 700);
+  const l2 = wrapLines('上次记录的时间：' + fmtDate(sv.lastSeen) + ' · 回忆簿 ' + sv.memories.length + ' 条', tw, narrow ? 12.5 : 13, 500);
+  const l3 = wrapLines('恢复后会覆盖现在的进度，而且会按备份时间重新结算缺席。', tw, narrow ? 12.5 : 13, 600);
+  const lh1 = 21, lh2 = 19.5, lh3 = 19.5;
+  const headerH = narrow ? 56 : 68;
+  const bodyH = l1.length * lh1 + 8 + l2.length * lh2 + 8 + l3.length * lh3;
+  const btnH = narrow ? 46 : 44, bot = 16;
+  const ch = headerH + bodyH + 18 + btnH + bot;
+  const { cx, cy } = modalBox(cw, ch);
+  text('恢复这份备份？', cx + padX, cy + (narrow ? 36 : 46), narrow ? 20 : 22, INK, 'left', 800);
+  let y = cy + headerH;
+  l1.forEach((s, i) => text(s, cx + padX, y + 15 + i * lh1, narrow ? 13.5 : 14, INK, 'left', 700));
+  y += l1.length * lh1 + 8;
+  l2.forEach((s, i) => text(s, cx + padX, y + 13 + i * lh2, narrow ? 12.5 : 13, SUB, 'left', 500));
+  y += l2.length * lh2 + 8;
+  l3.forEach((s, i) => text(s, cx + padX, y + 13 + i * lh3, narrow ? 12.5 : 13, '#B05A4C', 'left', 600));
+  const by = cy + ch - bot - btnH;
+  if (narrow) {
+    const w2 = Math.floor((tw - 10) / 2);
+    drawBtn('用它恢复', cx + padX, by, w2, btnH, 'danger', confirmImport, true);
+    drawBtn('取消', cx + padX + tw - w2, by, w2, btnH, 'plain', () => { state.pendingImport = null; state.modal = 'backup'; sfxUi(); }, true);
+  } else {
+    drawBtn('用它恢复', cx + padX, by, 160, 44, 'danger', confirmImport, true);
+    drawBtn('取消', cx + padX + 174, by, 120, 44, 'plain', () => { state.pendingImport = null; state.modal = 'backup'; sfxUi(); }, true);
+  }
+}
+function confirmImport() {
+  const sv = state.pendingImport; if (!sv) return;
+  state.pendingImport = null;
+  state.modal = '';
+  state.play = null;
+  state.toast = { text: '', t: 0 };
+  save = sv;
+  au.muted = !!save.muted;
+  if (au.ctx && au.master) au.master.gain.value = au.muted ? 0 : 0.8;
+  state.now = Date.now(); state.lastSim = state.now;
+  const gap = Math.max(0, state.now - save.lastSeen);
+  if (gap > 0) decaySave(save, gap);
+  const ev = applyTime(save, state.now, true);
+  obsDayCheck(state.now);
+  initRuntime();
+  checkStages(state.now, true);
+  if (!save.started) { openAdopt(true); toast('已恢复备份'); }
+  else if (ev.length) { handleEvents(ev); toast('已恢复备份'); }
+  else toast('已恢复备份');
+  persist(true);
+  saveDirty = false;
+}
+
+function closeModal() {
+  if (!state.modal) return;
+  state.modal = '';
+  state.pendingImport = null;
+  try { nameInput.blur(); } catch (e) {}
+  sfxUi();
+}
+
+/* ===================== 11. 输入 ===================== */
+function catAt(x, y) {
+  let best = null, bestY = -1;
+  for (const c of homeCats()) {
+    const R = rt[c.id]; if (!R) continue;
+    const S = catScale(c, state.now);
+    const hw = (R.pose === 'sleep' ? 52 : 44) * S, top = R.y - 150 * S;
+    if (x >= R.x - hw && x <= R.x + hw && y >= top && y <= R.y + 8) {
+      if (R.y > bestY) { bestY = R.y; best = c; }
+    }
+  }
+  return best;
+}
+function onDown(x, y) {
+  state.mouse.x = x; state.mouse.y = y;
+  const now = Date.now();
+  save.lastSeen = now;             // 出现一下：重置缺席计时
+  persist();
+  auInit();
+  if (state.modal) {
+    const h = hitTest(x, y, true);
+    if (h) h.fn();
+    return;
+  }
+  const h = hitTest(x, y);
+  if (h) { h.fn(); return; }
+  const c = catAt(x, y);
+  if (c) { selectCat(c.id); petCat(c); return; }
+}
+function onKey(e) {
+  if (e.target === nameInput) {
+    if (e.code === 'Enter') { e.preventDefault(); confirmAdopt(); }
+    else if (e.code === 'Escape') { e.preventDefault(); closeModal(); }
+    return;
+  }
+  if (e.code === 'Escape') { if (state.modal) closeModal(); return; }
+  if (e.code === 'KeyM') { auInit(); toggleMute(); return; }
+  if (state.modal) return;
+  if (e.code === 'Digit1' || e.code === 'Digit2' || e.code === 'Digit3') {
+    const i = +e.code.slice(5) - 1;
+    const c = homeCats()[i];
+    if (c) selectCat(c.id);
+  }
+}
+
+/* ===================== 12. 渲染 & 主循环 ===================== */
+function resize() {
+  DPR = Math.min(2, window.devicePixelRatio || 1);
+  VW = window.innerWidth; VH = window.innerHeight;
+  canvas.width = Math.round(VW * DPR);
+  canvas.height = Math.round(VH * DPR);
+  canvas.style.width = VW + 'px';
+  canvas.style.height = VH + 'px';
+  floorY = Math.round(VH * 0.54);
+  // 房间尺寸变化后把猫拉回可行走范围（在猫爬架上的先放下来）
+  for (const id of Object.keys(rt)) {
+    const R = rt[id];
+    if (R.onTree) { R.onTree = false; R.pose = 'sit'; R.poseT = 0; R.thinkIn = rand(1, 3); }
+    R.zoomUntil = 0;
+    R.x = clamp(R.x, VW * 0.12, VW * 0.88);
+    R.y = clamp(R.y, band().top, band().bottom);
+  }
+}
+function render() {
+  const now = state.now;
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.clearRect(0, 0, VW, VH);
+  hits.length = 0;
+  const hr = state.forceHour != null ? state.forceHour : (new Date(now).getHours() + new Date(now).getMinutes() / 60);
+  const P = roomPalette(timeOfDay(hr));
+  drawRoom(P, state.time);
+  // 猫（按脚的位置排序，靠前的后画）
+  const homes = homeCats().slice().sort((a, b) => (rt[a.id] ? rt[a.id].y : 0) - (rt[b.id] ? rt[b.id].y : 0));
+  for (const c of homes) drawCat(c, now);
+  drawFeather(now);
+  drawBall();
+  drawParticles();
+  // 界面
+  drawTopBar();
+  drawStatusCard();
+  drawActionBar();
+  // 底部提示（窄屏不给它留位置）
+  if (!isNarrow()) text('点猫或顶部的牌子选猫 · 点猫就是摸摸 · 数字键 1-3 切换', 16, VH - 14, 12, 'rgba(75,58,46,0.55)', 'left', 500);
+  // 提示条（画在弹窗之前，免得盖住弹窗按钮）
+  if (state.toast.t > 0) {
+    ctx.save();
+    ctx.globalAlpha = clamp(state.toast.t / 0.4, 0, 1);
+    const str = state.toast.text;
+    const narrow = isNarrow();
+    const fs = narrow ? 13 : 14;
+    ctx.font = `600 ${fs}px ${FONT}`;
+    const tw = Math.min(VW - 24, ctx.measureText(str).width + 36);
+    const px = clamp(VW / 2 - tw / 2, 12, VW - tw - 12);
+    const ty = narrow ? VH - 10 - 66 - 42 : 16;
+    ctx.fillStyle = 'rgba(60,45,35,0.86)';
+    rr(px, ty, tw, 34, 17); ctx.fill();
+    text(str, px + tw / 2, ty + 22, fs, '#FFF6E8', 'center', 600);
+    ctx.restore();
+  }
+  // 弹窗
+  modalHitStart = hits.length;
+  if (state.modal === 'adopt') drawAdoptModal();
+  else if (state.modal === 'report') drawReportModal();
+  else if (state.modal === 'memory') drawMemoryModal();
+  else if (state.modal === 'backup') drawBackupModal();
+  else if (state.modal === 'importConfirm') drawImportConfirmModal();
+  syncNameInput();
+  // 光标
+  let cur = 'default';
+  if (state.modal) { if (hitTest(state.mouse.x, state.mouse.y, true)) cur = 'pointer'; }
+  else if (hitTest(state.mouse.x, state.mouse.y) || catAt(state.mouse.x, state.mouse.y)) cur = 'pointer';
+  canvas.style.cursor = cur;
+}
+
+function tick(dt) {
+  const now = state.now;
+  // 真实时间衰减（页面开着也照常流逝；从后台切回来一次补齐）
+  let d = now - state.lastSim;
+  if (d < 0) d = 0;
+  if (d > 0) {
+    state.lastSim = now;
+    decaySave(save, d);
+  }
+  // 每秒：换日 / 寿命 / 缺席 / 长大 / 日常小事的触发
+  state.tick1s -= dt;
+  if (state.tick1s <= 0) {
+    state.tick1s = 1;
+    obsDayCheck(now);
+    const ev = applyTime(save, now, false);
+    if (ev.length) { handleEvents(ev); ensureRuntime(); }
+    checkStages(now, false);
+    if (now - state.lastWrestle > 30000 && Math.random() < 0.25) startWrestle(now);
+    if (Math.random() < 0.15) startZoom(now);
+  }
+  if (!state.modal && state.pendingReports.length) showReport(state.pendingReports.shift());
+  // 打闹计时结束
+  if (state.wrestle) {
+    const W = state.wrestle;
+    const Ra = rt[W.a], Rb = rt[W.b];
+    if (!Ra || !Rb || now >= W.until) {
+      if (Ra && Ra.pose === 'play') { Ra.pose = 'sit'; Ra.poseT = 0; Ra.thinkIn = rand(1.2, 3); }
+      if (Rb && Rb.pose === 'play') { Rb.pose = 'sit'; Rb.poseT = 0; Rb.thinkIn = rand(1.2, 3); }
+      state.wrestle = null;
+      state.lastWrestle = now;
+    }
+  }
+  updateCats(dt);
+  updateBall(dt);
+  updateObs(dt);
+  updateParticles(dt);
+  if (state.toast.t > 0) state.toast.t = Math.max(0, state.toast.t - dt);
+  state.saveTimer += dt;
+  if (state.saveTimer > 20) { state.saveTimer = 0; persist(true); saveDirty = false; }
+}
+
+function frame(ts) {
+  const dt = clamp((ts - frame.last) / 1000, 0, 0.05);
+  frame.last = ts;
+  state.time += dt;
+  state.now = Date.now();
+  tick(dt);
+  render();
+  requestAnimationFrame(frame);
+}
+frame.last = 0;
+
+/* ===================== 13. 启动 ===================== */
+function boot() {
+  state.now = Date.now();
+  state.lastSim = state.now;
+  save = loadSave();
+  au.muted = !!save.muted;
+  state.selected = save.selected;
+  const gap = Math.max(0, state.now - save.lastSeen);
+  if (gap > 0) decaySave(save, gap);
+  const ev = applyTime(save, state.now, true);
+  obsDayCheck(state.now);
+  initRuntime();
+  checkStages(state.now, true);
+  if (!save.started) {
+    openAdopt(true);
+  } else if (ev.length) {
+    handleEvents(ev);
+  } else if (gap > 6 * HOUR) {
+    toast('欢迎回来，它们都在家等你');
+  }
+  persist(true);
+  saveDirty = false;
+}
+
+resize();
+window.addEventListener('resize', resize);
+if (window.visualViewport) window.visualViewport.addEventListener('resize', resize);
+canvas.addEventListener('pointerdown', e => {
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
+  e.preventDefault();
+  onDown(e.clientX, e.clientY);
+});
+canvas.addEventListener('pointermove', e => {
+  if (e.pointerType !== 'mouse') return;
+  state.mouse.x = e.clientX; state.mouse.y = e.clientY;
+});
+canvas.addEventListener('contextmenu', e => e.preventDefault());
+window.addEventListener('keydown', onKey);
+window.addEventListener('pagehide', () => persist(true));
+document.addEventListener('visibilitychange', () => { if (document.hidden) persist(true); });
+fileInput.addEventListener('change', () => {
+  const f = fileInput.files && fileInput.files[0];
+  fileInput.value = '';
+  if (!f) return;
+  const rd = new FileReader();
+  rd.onload = () => {
+    try {
+      const o = JSON.parse(String(rd.result));
+      const sv = normalizeSave(o, Date.now());
+      if (!sv || (!o || typeof o !== 'object' || (!Array.isArray(o.cats)))) throw new Error('bad');
+      state.pendingImport = sv;
+      state.modal = 'importConfirm';
+      sfxUi();
+    } catch (e) { toast('这个文件读不出来，不是有效的备份'); }
+  };
+  rd.onerror = () => toast('读取文件失败');
+  rd.readAsText(f);
+});
+
+try { boot(); } catch (err) {
+  const box = document.getElementById('errBox');
+  if (box) { box.style.display = 'block'; box.textContent = '启动出错：' + (err && err.message ? err.message : err); }
+}
+requestAnimationFrame(function start(ts) {
+  frame.last = ts;
+  requestAnimationFrame(frame);
+});
+
+})();
+</script>
+<script>
+if ('serviceWorker' in navigator && location.protocol.indexOf('http') === 0) {
+  window.addEventListener('load', function () {
+    navigator.serviceWorker.register('./sw.js').catch(function () {});
+  });
+}
+</script>
+</body>
+</html>

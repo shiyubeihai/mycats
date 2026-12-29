@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <defs>
+    <radialGradient id="g" cx="50%" cy="36%" r="78%">
+      <stop offset="0" stop-color="#FEF8EE"/>
+      <stop offset="1" stop-color="#F3E0C2"/>
+    </radialGradient>
+  </defs>
+  <rect x="0" y="0" width="512" height="512" rx="112" fill="url(#g)"/>
+  <g>
+    <!-- 耳朵 -->
+    <path d="M142 232 L120 100 L236 158 Z" fill="#F19B42" stroke="#D9822B" stroke-width="8" stroke-linejoin="round"/>
+    <path d="M370 232 L392 100 L276 158 Z" fill="#F19B42" stroke="#D9822B" stroke-width="8" stroke-linejoin="round"/>
+    <path d="M162 204 L150 134 L214 168 Z" fill="#F7B9A6"/>
+    <path d="M350 204 L362 134 L298 168 Z" fill="#F7B9A6"/>
+    <!-- 头 -->
+    <ellipse cx="256" cy="294" rx="152" ry="130" fill="#F19B42"/>
+    <!-- 额头虎纹 -->
+    <rect x="248" y="184" width="16" height="46" rx="8" fill="#D9822B"/>
+    <rect x="212" y="190" width="14" height="38" rx="7" fill="#D9822B" transform="rotate(-12 219 209)"/>
+    <rect x="286" y="190" width="14" height="38" rx="7" fill="#D9822B" transform="rotate(12 293 209)"/>
+    <!-- 腮红 -->
+    <ellipse cx="172" cy="322" rx="20" ry="11" fill="#F7A8A0" opacity="0.55"/>
+    <ellipse cx="340" cy="322" rx="20" ry="11" fill="#F7A8A0" opacity="0.55"/>
+    <!-- 嘴套 -->
+    <ellipse cx="256" cy="340" rx="86" ry="62" fill="#FFF4E2"/>
+    <!-- 眼睛 -->
+    <circle cx="200" cy="282" r="30" fill="#EBCB4E"/>
+    <circle cx="312" cy="282" r="30" fill="#EBCB4E"/>
+    <ellipse cx="200" cy="282" rx="11" ry="21" fill="#2B2320"/>
+    <ellipse cx="312" cy="282" rx="11" ry="21" fill="#2B2320"/>
+    <circle cx="191" cy="271" r="7" fill="#FFFFFF"/>
+    <circle cx="303" cy="271" r="7" fill="#FFFFFF"/>
+    <!-- 鼻子与嘴 -->
+    <path d="M242 318 Q256 310 270 318 Q264 330 256 331 Q248 330 242 318 Z" fill="#E8798A"/>
+    <path d="M256 331 L256 339" stroke="#B5643E" stroke-width="5" stroke-linecap="round"/>
+    <path d="M256 339 Q256 354 234 354" stroke="#B5643E" stroke-width="5" fill="none" stroke-linecap="round"/>
+    <path d="M256 339 Q256 354 278 354" stroke="#B5643E" stroke-width="5" fill="none" stroke-linecap="round"/>
+    <!-- 胡须 -->
+    <g stroke="#C99A6A" stroke-width="5" stroke-linecap="round" opacity="0.85">
+      <path d="M170 326 L86 310"/>
+      <path d="M168 344 L82 346"/>
+      <path d="M170 362 L88 380"/>
+      <path d="M342 326 L426 310"/>
+      <path d="M344 344 L430 346"/>
+      <path d="M342 362 L424 380"/>
+    </g>
+  </g>
+</svg>
