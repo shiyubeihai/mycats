@@ -718,14 +718,23 @@ function showReport(ev) {
 }
 
 /* ===================== 7. 实时模拟 ===================== */
+function bedGeom() {
+  const k = Math.max(0.58, roomK());
+  const x = VW < 720 ? Math.max(VW * 0.165, 102 * k + 6) : VW * 0.15;
+  return { x, y: floorY + 104 * roomK(), k };
+}
 function roomGeom() {
   const rk = roomK();
+  const bg = bedGeom();
   const treeBaseY = floorY + 78 * rk;
   // 两层平台之间留出一整只猫的高度，免得下层猫的头挡住上层
   const treeTopOff = Math.max(250, Math.min(312, floorY - 96)) * rk;
   const treeMidOff = Math.round(treeTopOff * 0.38);
   return {
-    bed: { x: VW < 720 ? Math.max(VW * 0.165, 102 * Math.max(0.58, roomK()) + 6) : VW * 0.15, y: floorY + 104 * rk },
+    bed: { x: bg.x, y: bg.y },
+    bedFront: { x: bg.x, y: bg.y + 72 * bg.k },
+    bedLower: { x: bg.x, y: bg.y - 8 * bg.k },
+    bedUpper: { x: bg.x, y: bg.y - 100 * bg.k },
     bowl: { x: VW * 0.60, y: floorY + 132 * rk },
     litter: { x: VW * 0.86, y: floorY + 122 * rk },
     rug: { x: VW * 0.42, y: floorY + 188 * rk, rx: Math.min(320, VW * (VW < 720 ? 0.33 : 0.21)), ry: 58 * rk },
@@ -740,7 +749,7 @@ function createRuntime(cat) {
     dir: 1, pose: 'sit', poseT: 0, poseDur: 0, thenPose: null, tx: 0, ty: 0,
     thinkIn: rand(1.5, 4), blinkIn: rand(1.5, 5), blinkT: 0,
     playCd: 0, ballCd: 0, petCd: 0, affDay: '', affGain: 0, zzzT: rand(0.4, 1.2),
-    treeCd: 0, onTree: false, zoomUntil: 0, zoomY: 0, watch: 0, beg: 0,
+    treeCd: 0, onTree: false, bed: null, bedWant: null, bedCd: 0, zoomUntil: 0, zoomY: 0, watch: 0, beg: 0,
   };
   nudgeApart(cat, rt[cat.id]);
 }
@@ -773,7 +782,7 @@ function ensureRuntime() {
 }
 // 让坐/睡的猫别叠在一起
 function nudgeApart(c, R) {
-  if (R.onTree) return;
+  if (R.onTree || R.bed) return;
   const ck = catK();
   for (const o of save.cats) {
     if (o.id === c.id || o.status !== 'home') continue;
@@ -788,6 +797,23 @@ function startWalk(R, tx, ty, thenPose) {
   R.tx = tx; R.ty = ty; R.thenPose = thenPose || null;
   R.pose = 'walk'; R.poseT = 0;
   R.dir = tx >= R.x ? 1 : -1;
+}
+function assignBedSpot(c) {
+  const now = state.now;
+  const taken = { upper: false, lower: false };
+  for (const cc of homeCats()) {
+    if (cc.id === c.id) continue;
+    const R2 = rt[cc.id];
+    if (!R2) continue;
+    // 已经睡在里面的，或正走去占位的，都算占用
+    const occ = R2.bed || (R2.pose === 'walk' && R2.thenPose === 'bed' ? R2.bedWant : null);
+    if (occ) taken[occ] = true;
+  }
+  // 按体型（与屏幕无关）：小猫 / 少年猫 / 小体型能上上层，成年大猫只进下层
+  const sz = stageOf(now - c.bornAt).scale * (BREED_BY_ID[c.breed].size || 1);
+  if (sz <= 0.85 && !taken.upper) return 'upper';
+  if (!taken.lower) return 'lower';
+  return null;
 }
 function chooseNext(c, R, now) {
   const G = roomGeom();
@@ -805,6 +831,16 @@ function chooseNext(c, R, now) {
     R.y = clamp(G.tree.baseY + rand(8, 28) * rk, bd.top, bd.bottom);
     R.pose = 'sit'; R.poseT = 0; R.thinkIn = rand(0.3, 1);
     R.treeCd = now + 45000;
+    return;
+  }
+  // 在双层猫窝里睡够了：先下地，再决定下一步
+  if (R.bed) {
+    const bk = Math.max(0.58, roomK());
+    R.bed = null;
+    R.x = clamp(G.bed.x + (R.dir >= 0 ? 1 : -1) * rand(84, 104) * bk, VW * 0.14, VW * 0.8);
+    R.y = clamp(G.bedFront.y + rand(0, 16), bd.top, bd.bottom);
+    R.pose = 'sit'; R.poseT = 0; R.thinkIn = rand(0.3, 1);
+    R.bedCd = now + rand(25000, 60000);
     return;
   }
   // 饿了、碗里有粮 → 去吃饭
@@ -830,7 +866,18 @@ function chooseNext(c, R, now) {
   if (c.breed === 'siberian') sleepW = night ? 0.85 : nap ? 0.5 : 0.12;   // 作息最规律：按点睡、按点起
   sleepW = clamp(sleepW * T.sleepMul, 0.05, 0.92);
   const r = Math.random();
-  if (r < sleepW) { R.pose = 'sleep'; R.poseT = 0; R.thinkIn = rand(5, 11); R.zzzT = 0.3; nudgeApart(c, R); return; }
+  if (r < sleepW) {
+    // 想睡了：大概率会走去双层猫窝，有空位就钻进去
+    if (now >= (R.bedCd || 0) && Math.random() < 0.8) {
+      const tier = assignBedSpot(c);
+      if (tier) {
+        R.bedWant = tier;
+        startWalk(R, G.bedFront.x + rand(-22, 22), clamp(G.bedFront.y, bd.top, bd.bottom), 'bed');
+        return;
+      }
+    }
+    R.pose = 'sleep'; R.poseT = 0; R.thinkIn = rand(5, 11); R.zzzT = 0.3; nudgeApart(c, R); return;
+  }
   if (r < sleepW + (kit ? 0.45 : 0.32)) {
     let tx = rand(VW * 0.14, VW * 0.82);
     if (Math.abs(tx - G.litter.x) < 130 * ck) tx -= 165 * ck;
@@ -874,6 +921,22 @@ function onReach(c, R, G) {
     R.poseT = 0;
     if (Math.random() < 0.35) { R.pose = 'sleep'; R.zzzT = 0.4; R.thinkIn = rand(10, 20); }
     else { R.pose = 'sit'; R.thinkIn = rand(9, 20); }
+  } else if (then === 'bed') {
+    R.bedWant = null;
+    const tier = assignBedSpot(c);
+    if (tier) {
+      R.bed = tier;
+      R.x = tier === 'upper' ? G.bedUpper.x : G.bedLower.x;
+      R.y = tier === 'upper' ? G.bedUpper.y : G.bedLower.y;
+      R.dir = tier === 'lower' ? (R.dir >= 0 ? 1 : -1) : 1;
+      R.pose = 'sleep'; R.poseT = 0; R.zzzT = 0.4; R.thinkIn = rand(10, 22);
+      if (onceToday('bed|' + c.id)) {
+        lifeLog(tier === 'upper'
+          ? c.name + ' 爬到双层猫窝上层的小窝里，蜷成一团睡着了。'
+          : c.name + ' 钻进双层猫窝下层的大窝里，把自己团成一团睡着了。');
+      }
+      saveDirty = true;
+    } else { R.pose = 'sit'; R.poseT = 0; R.thinkIn = rand(1.5, 4); }
   } else {
     R.pose = 'sit'; R.poseT = 0; R.thinkIn = rand(2.2, 6);
   }
@@ -1521,7 +1584,7 @@ function drawCurtains(P, t, W) {
   }
 }
 function drawBed(p) {
-  const k = Math.max(0.58, roomK());
+  const k = bedGeom().k;
   ctx.save(); ctx.translate(p.x, p.y); ctx.scale(k, k); ctx.translate(-p.x, -p.y);
   const x = p.x, y = p.y;
   // 地面影子
@@ -2152,7 +2215,7 @@ function drawCat(cat, now) {
   if (state.selected === cat.id) {
     ctx.font = `700 12px ${FONT}`;
     const tw = ctx.measureText(cat.name).width + 18;
-    const py = R.y - 150 * S - 6;
+    const py = R.y - (R.bed ? 80 : 150) * S - 6;
     ctx.fillStyle = 'rgba(255,251,244,0.9)';
     rr(R.x - tw / 2, py - 18, tw, 22, 11); ctx.fill();
     ctx.fillStyle = INK; ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
@@ -2986,6 +3049,7 @@ function resize() {
   for (const id of Object.keys(rt)) {
     const R = rt[id];
     if (R.onTree) { R.onTree = false; R.pose = 'sit'; R.poseT = 0; R.thinkIn = rand(1, 3); }
+    if (R.bed || R.bedWant) { R.bed = null; R.bedWant = null; R.pose = 'sit'; R.poseT = 0; R.thinkIn = rand(1, 3); }
     R.zoomUntil = 0;
     R.x = clamp(R.x, VW * 0.12, VW * 0.88);
     R.y = clamp(R.y, band().top, band().bottom);
