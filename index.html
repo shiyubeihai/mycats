@@ -196,6 +196,21 @@ function wrapLines(str, maxW, size, weight) {
   if (cur) out.push(cur);
   return out;
 }
+function textW(str, size, weight) {
+  ctx.font = `${weight || 500} ${size}px ${FONT}`;
+  return ctx.measureText(String(str)).width;
+}
+// 超出宽度就截断加省略号（手机上猫名最长 8 个字，牌子放不下）
+function fitText(str, maxW, size, weight) {
+  str = String(str);
+  if (textW(str, size, weight) <= maxW) return str;
+  let out = '';
+  for (const ch of str) {
+    if (textW(out + ch + '…', size, weight) > maxW) break;
+    out += ch;
+  }
+  return (out || str[0] || '') + '…';
+}
 
 /* ===================== 3. SAVE ===================== */
 let save = null;
@@ -210,6 +225,7 @@ function defaultSave(now) {
   return {
     v: 2, started: false, lastSeen: now, cats: [], bowl: 0, litter: 20,
     memories: [], log: [], muted: false, selected: null, nextId: 1,
+    curtains: { lace: false, velvet: false },     // 窗帘：true = 展开（盖住窗），false = 挂起（收拢在两侧）
     obs: freshObs(fmtDate(now)),
   };
 }
@@ -225,6 +241,7 @@ function normalizeSave(o, now) {
   s.bowl = Math.round(num(o.bowl, 0, BOWL_MAX, 0));
   s.litter = num(o.litter, 0, 100, 20);
   s.muted = !!o.muted;
+  s.curtains = { lace: !!(o.curtains && o.curtains.lace), velvet: !!(o.curtains && o.curtains.velvet) };
   s.nextId = Math.max(1, Math.round(num(o.nextId, 1, 1e9, 1)));
   s.selected = typeof o.selected === 'string' ? o.selected : null;
   // 观察记录
@@ -708,12 +725,12 @@ function roomGeom() {
   const treeTopOff = Math.max(250, Math.min(312, floorY - 96)) * rk;
   const treeMidOff = Math.round(treeTopOff * 0.38);
   return {
-    bed: { x: VW * 0.15, y: floorY + 104 * rk },
+    bed: { x: VW < 720 ? Math.max(VW * 0.165, 102 * Math.max(0.58, roomK()) + 6) : VW * 0.15, y: floorY + 104 * rk },
     bowl: { x: VW * 0.60, y: floorY + 132 * rk },
     litter: { x: VW * 0.86, y: floorY + 122 * rk },
     rug: { x: VW * 0.42, y: floorY + 188 * rk, rx: Math.min(320, VW * (VW < 720 ? 0.33 : 0.21)), ry: 58 * rk },
-    tree: { x: VW * 0.355, baseY: treeBaseY, yMid: treeBaseY - treeMidOff, yTop: treeBaseY - treeTopOff },
-    sun: { x0: VW * 0.53, x1: VW * 0.83, y0: floorY + 70 * rk, y1: floorY + 262 * rk },
+    tree: { x: VW * (VW < 720 ? 0.37 : 0.355), baseY: treeBaseY, yMid: treeBaseY - treeMidOff, yTop: treeBaseY - treeTopOff },
+    sun: { x0: VW * 0.52, x1: VW * 0.86, y0: floorY + 70 * rk, y1: floorY + 262 * rk },
   };
 }
 function createRuntime(cat) {
@@ -1028,7 +1045,7 @@ function updateObs(dt) {
     const s = obsFor(c);
     if (R.pose === 'sleep') s.sleep += dt; else s.awake += dt;
     // 晒太阳：白天睡着在地板光斑里
-    if (R.pose === 'sleep' && dayHour && !R.onTree && R.x >= G.sun.x0 && R.x <= G.sun.x1 && R.y >= G.sun.y0 - 10 && R.y <= G.sun.y1) {
+    if (R.pose === 'sleep' && dayHour && !R.onTree && !curtainOn('velvet') && R.x >= G.sun.x0 && R.x <= G.sun.x1 && R.y >= G.sun.y0 - 10 && R.y <= G.sun.y1) {
       s.sunny += dt;
       if (s.sunny >= 20 && onceToday('sun|' + c.id)) lifeLog('阳光很好，' + c.name + ' 趴在地板的光斑里晒着太阳睡着了。');
     }
@@ -1036,7 +1053,7 @@ function updateObs(dt) {
     let watching = false;
     if (R.pose === 'sit') {
       if (R.onTree) watching = hour >= 8 && hour < 19;
-      else watching = dayHour && R.x >= VW * 0.52 && R.x <= VW * 0.82;
+      else watching = dayHour && !curtainOn('velvet') && R.x >= VW * 0.52 && R.x <= VW * 0.86;
     }
     if (watching) {
       R.watch += dt;
@@ -1216,20 +1233,56 @@ function roomPalette(tod) {
   });
   return Object.assign({}, base, { sunPatch: true });   // 白天：地板上有窗子投进来的光斑
 }
-function drawWindow(P, t) {
+function windowGeom() {
   const narrow = isNarrow();
-  const ww = narrow ? Math.min(150, VW * 0.34) : Math.min(300, VW * 0.2);
-  const wh = narrow ? Math.min(150, floorY * 0.34) : Math.min(200, floorY * 0.46);
-  const wx = VW * 0.56, wy = narrow ? 154 : 44;
-  const curW = narrow ? 22 : 44, curOff = narrow ? 16 : 34;
-  // 窗帘
-  ctx.fillStyle = P.curtain;
-  rr(wx - curOff, wy - 16, curW, wh + 48, narrow ? 10 : 16); ctx.fill();
-  rr(wx + ww - (narrow ? 6 : 10), wy - 16, curW, wh + 48, narrow ? 10 : 16); ctx.fill();
+  if (narrow) {
+    const frame = 9, mull = 7;
+    const ww = Math.round(Math.min(156, VW * 0.42));
+    const wx = Math.round(VW - 28 - ww);
+    const wy = 156;
+    const bottom = Math.round(floorY - 14 - frame / 2);
+    return { narrow, wx, wy, ww, wh: bottom - wy, bottom, frame, mull };
+  }
+  const frame = 13, mull = 9;
+  const ww = Math.round(Math.min(330, VW * 0.23));
+  const wx = Math.round(VW * 0.56);
+  const wy = 40;
+  const bottom = Math.round(floorY - 14 - frame / 2);
+  return { narrow, wx, wy, ww, wh: bottom - wy, bottom, frame, mull };
+}
+function curtainOn(which) { return !!(save.curtains && save.curtains[which]); }   // true = 展开（盖住窗），false = 挂起（收拢在两侧）
+function curtainGeom(W) {
+  const kc = W.narrow ? 0.66 : 1;
+  const rodY = W.wy - (W.narrow ? 12 : 24);
+  const pad = 34 * kc;
+  const x0 = W.wx - pad, x1 = W.wx + W.ww + pad;
+  return {
+    kc, rodY, pad, rodX0: x0 - 14 * kc, rodX1: x1 + 14 * kc,
+    vel: { kc, x0, x1, y0: rodY + 5 * kc, y1: floorY - 14, bhw: 15 * kc, bnw: 9 * kc, bbw: 14 * kc,
+           bcxL: x0 + 15 * kc, bcxR: x1 - 15 * kc, bcy: W.wy + (floorY - W.wy) * 0.62, by1: floorY - 12 },
+    lace: { kc, x0: x0 + 7 * kc, x1: x1 - 7 * kc, y0: rodY + 4 * kc, y1: floorY - 2, bhw: 9 * kc, bnw: 5.5 * kc, bbw: 8.5 * kc,
+            bcxL: x0 + 38 * kc, bcxR: x1 - 38 * kc, bcy: W.wy + (floorY - W.wy) * 0.6, by1: floorY - 2 },
+  };
+}
+function drawWindow(P, t, W) {
+  const { wx, wy, ww, wh, frame, mull } = W;
   // 天空
   const g = ctx.createLinearGradient(0, wy, 0, wy + wh);
   g.addColorStop(0, P.skyTop); g.addColorStop(1, P.skyBot);
   ctx.fillStyle = g; ctx.fillRect(wx, wy, ww, wh);
+  // 白天慢慢飘过的云
+  if (P.sun && !P.stars) {
+    const span = ww + 160;
+    for (let i = 0; i < 2; i++) {
+      const x = wx + ((((t * 5 + i * 190) % span) + span) % span) - 80;
+      const y = wy + wh * (0.16 + i * 0.13);
+      const sc = (W.narrow ? 0.7 : 1) * (1 - i * 0.22);
+      ctx.fillStyle = 'rgba(255,255,255,0.72)';
+      ctx.beginPath(); ctx.ellipse(x, y, 46 * sc, 15 * sc, 0, 0, TAU); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(x + 24 * sc, y - 9 * sc, 26 * sc, 13 * sc, 0, 0, TAU); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(x - 22 * sc, y - 4 * sc, 22 * sc, 10 * sc, 0, 0, TAU); ctx.fill();
+    }
+  }
   // 星
   if (P.stars) {
     for (const s of stars) {
@@ -1239,51 +1292,317 @@ function drawWindow(P, t) {
     }
   }
   // 太阳 / 月亮
-  const cx = wx + ww * 0.72, cy = wy + wh * 0.3;
+  const sunR = Math.max(15, ww * 0.055);
+  const cx = wx + ww * 0.7, cy = wy + wh * 0.2;
   if (P.sun) {
     ctx.fillStyle = 'rgba(255,240,200,0.45)';
-    ctx.beginPath(); ctx.arc(cx, cy, 30, 0, TAU); ctx.fill();
+    ctx.beginPath(); ctx.arc(cx, cy, sunR * 1.8, 0, TAU); ctx.fill();
     ctx.fillStyle = P.sun;
-    ctx.beginPath(); ctx.arc(cx, cy, 17, 0, TAU); ctx.fill();
+    ctx.beginPath(); ctx.arc(cx, cy, sunR, 0, TAU); ctx.fill();
   } else if (P.moon) {
     ctx.fillStyle = 'rgba(220,230,255,0.25)';
-    ctx.beginPath(); ctx.arc(cx, cy, 28, 0, TAU); ctx.fill();
+    ctx.beginPath(); ctx.arc(cx, cy, sunR * 1.7, 0, TAU); ctx.fill();
     ctx.fillStyle = P.moon;
-    ctx.beginPath(); ctx.arc(cx, cy, 15, 0, TAU); ctx.fill();
+    ctx.beginPath(); ctx.arc(cx, cy, sunR * 0.9, 0, TAU); ctx.fill();
     ctx.fillStyle = 'rgba(200,200,184,0.6)';
-    ctx.beginPath(); ctx.arc(cx - 4, cy - 3, 3, 0, TAU); ctx.fill();
+    ctx.beginPath(); ctx.arc(cx - sunR * 0.24, cy - sunR * 0.18, sunR * 0.18, 0, TAU); ctx.fill();
   }
-  // 远树
+  // 窗外：远山与近坡
   ctx.fillStyle = P.hill;
   ctx.beginPath();
   ctx.moveTo(wx, wy + wh);
-  for (let x = 0; x <= ww; x += 12) {
-    ctx.lineTo(wx + x, wy + wh - wh * (0.14 + 0.1 * Math.sin(x * 0.045 + 1.2) + 0.06 * Math.sin(x * 0.11)));
+  for (let x = 0; x <= ww; x += 10) {
+    ctx.lineTo(wx + x, wy + wh - wh * (0.1 + 0.07 * Math.sin(x * 0.022 + 1.2) + 0.04 * Math.sin(x * 0.055)));
   }
   ctx.lineTo(wx + ww, wy + wh); ctx.closePath(); ctx.fill();
-  // 窗框
-  ctx.strokeStyle = '#EADBC5'; ctx.lineWidth = 11;
-  ctx.strokeRect(wx - 5, wy - 5, ww + 10, wh + 10);
-  ctx.lineWidth = 7;
+  ctx.save();
+  ctx.globalAlpha = 0.55; ctx.fillStyle = P.hill;
   ctx.beginPath();
-  ctx.moveTo(wx + ww / 2, wy); ctx.lineTo(wx + ww / 2, wy + wh);
-  ctx.moveTo(wx, wy + wh * 0.42); ctx.lineTo(wx + ww, wy + wh * 0.42);
+  ctx.moveTo(wx, wy + wh);
+  for (let x = 0; x <= ww; x += 10) {
+    ctx.lineTo(wx + x, wy + wh - wh * (0.05 + 0.035 * Math.sin(x * 0.035 + 4.1)));
+  }
+  ctx.lineTo(wx + ww, wy + wh); ctx.closePath(); ctx.fill();
+  ctx.restore();
+  // 玻璃反光
+  ctx.save();
+  ctx.beginPath(); ctx.rect(wx, wy, ww, wh); ctx.clip();
+  ctx.fillStyle = 'rgba(255,255,255,0.07)';
+  ctx.beginPath();
+  ctx.moveTo(wx + ww * 0.1, wy); ctx.lineTo(wx + ww * 0.24, wy);
+  ctx.lineTo(wx - ww * 0.02, wy + wh); ctx.lineTo(wx - ww * 0.16, wy + wh);
+  ctx.closePath(); ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(wx + ww * 0.3, wy); ctx.lineTo(wx + ww * 0.36, wy);
+  ctx.lineTo(wx + ww * 0.1, wy + wh); ctx.lineTo(wx + ww * 0.04, wy + wh);
+  ctx.closePath(); ctx.fill();
+  ctx.restore();
+  // 窗框（三竖两横，落地）
+  ctx.strokeStyle = '#EADBC5'; ctx.lineWidth = frame;
+  ctx.strokeRect(wx - frame / 2, wy - frame / 2, ww + frame, wh + frame);
+  ctx.lineWidth = mull;
+  ctx.beginPath();
+  ctx.moveTo(wx + ww / 3, wy); ctx.lineTo(wx + ww / 3, wy + wh);
+  ctx.moveTo(wx + ww * 2 / 3, wy); ctx.lineTo(wx + ww * 2 / 3, wy + wh);
+  ctx.moveTo(wx, wy + wh * 0.32); ctx.lineTo(wx + ww, wy + wh * 0.32);
   ctx.stroke();
-  // 窗台
-  ctx.fillStyle = '#E3D0B4';
-  rr(wx - 16, wy + wh + 6, ww + 32, 12, 5); ctx.fill();
+}
+function drawLaceClosed(L) {
+  const { x0, x1, y0, y1, kc } = L;
+  const w = x1 - x0, h = y1 - y0;
+  const g = ctx.createLinearGradient(0, y0, 0, y1);
+  g.addColorStop(0, 'rgba(255,255,255,0.8)');
+  g.addColorStop(0.45, 'rgba(255,255,255,0.6)');
+  g.addColorStop(1, 'rgba(255,252,248,0.8)');
+  ctx.fillStyle = g; ctx.fillRect(x0, y0, w, h);
+  // 顶部细褶
+  ctx.strokeStyle = 'rgba(196,184,168,0.5)'; ctx.lineWidth = 1 * kc;
+  for (let i = 1; i < 14; i++) {
+    const x = x0 + w * i / 14;
+    ctx.beginPath(); ctx.moveTo(x, y0); ctx.lineTo(x + (i % 2 ? 1.5 : -1.5) * kc, y0 + 14 * kc); ctx.stroke();
+  }
+  // 竖向垂褶
+  ctx.strokeStyle = 'rgba(205,193,176,0.32)';
+  for (let i = 1; i < 7; i++) {
+    const x = x0 + w * i / 7 + ((i % 2) ? 2 : -2) * kc;
+    ctx.beginPath(); ctx.moveTo(x, y0 + 16 * kc); ctx.lineTo(x + ((i % 2) ? 3 : -3) * kc, y1 - 12 * kc); ctx.stroke();
+  }
+  // 蕾丝花纹：小圆点 + 菱形
+  const stepX = 24 * kc, stepY = 30 * kc;
+  ctx.fillStyle = 'rgba(255,255,255,0.88)';
+  ctx.strokeStyle = 'rgba(214,202,186,0.5)'; ctx.lineWidth = 1 * kc;
+  let row = 0;
+  for (let y = y0 + 30 * kc; y < y1 - 14 * kc; y += stepY, row++) {
+    for (let x = x0 + (row % 2 ? stepX : stepX / 2); x < x1 - 8 * kc; x += stepX) {
+      ctx.beginPath(); ctx.arc(x, y, 2.3 * kc, 0, TAU); ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(x, y - 9 * kc); ctx.lineTo(x + 6.5 * kc, y); ctx.lineTo(x, y + 9 * kc); ctx.lineTo(x - 6.5 * kc, y);
+      ctx.closePath(); ctx.stroke();
+    }
+  }
+  // 底边扇贝花边
+  const sr = 10 * kc;
+  ctx.fillStyle = 'rgba(255,253,249,0.95)';
+  for (let x = x0; x < x1 - 1; x += sr * 2) {
+    const cx = Math.min(x + sr, x1 - sr);
+    ctx.beginPath(); ctx.arc(cx, y1, sr, 0, Math.PI); ctx.fill();
+  }
+  ctx.strokeStyle = 'rgba(190,176,158,0.6)'; ctx.lineWidth = 1.2 * kc;
+  for (let x = x0; x < x1 - 1; x += sr * 2) {
+    const cx = Math.min(x + sr, x1 - sr);
+    ctx.beginPath(); ctx.arc(cx, y1, sr, 0, Math.PI); ctx.stroke();
+    ctx.beginPath(); ctx.arc(cx, y1 + sr * 0.42, sr * 0.22, 0, TAU); ctx.stroke();
+  }
+}
+function drawVelvetClosed(V) {
+  const { x0, x1, y0, y1, kc } = V;
+  const w = x1 - x0, h = y1 - y0;
+  ctx.save();
+  rr(x0, y0, w, h, 5 * kc); ctx.clip();
+  const g = ctx.createLinearGradient(0, y0, 0, y1);
+  g.addColorStop(0, '#A2A8B1'); g.addColorStop(0.5, '#8B919B'); g.addColorStop(1, '#7A808A');
+  ctx.fillStyle = g; ctx.fillRect(x0, y0, w, h);
+  // 竖向褶皱明暗
+  const n = Math.max(5, Math.round(w / (46 * kc)));
+  const fw = w / n;
+  for (let i = 0; i < n; i++) {
+    const fx = x0 + i * fw;
+    const fg = ctx.createLinearGradient(fx, 0, fx + fw, 0);
+    fg.addColorStop(0, 'rgba(46,50,58,0.00)');
+    fg.addColorStop(0.38, 'rgba(46,50,58,0.26)');
+    fg.addColorStop(0.62, 'rgba(255,255,255,0.09)');
+    fg.addColorStop(1, 'rgba(46,50,58,0.00)');
+    ctx.fillStyle = fg; ctx.fillRect(fx, y0, fw, h);
+  }
+  // 顶部帘头
+  ctx.fillStyle = 'rgba(52,56,66,0.32)'; ctx.fillRect(x0, y0, w, 15 * kc);
+  ctx.strokeStyle = 'rgba(255,255,255,0.14)'; ctx.lineWidth = 1.2 * kc;
+  for (let i = 1; i < n * 2; i++) {
+    const x = x0 + w * i / (n * 2);
+    ctx.beginPath(); ctx.moveTo(x, y0); ctx.lineTo(x, y0 + 15 * kc); ctx.stroke();
+  }
+  // 底部卷边
+  ctx.fillStyle = 'rgba(52,56,66,0.24)'; ctx.fillRect(x0, y1 - 10 * kc, w, 10 * kc);
+  ctx.restore();
+}
+function drawCurtainBundle(B, cx, kc, cTop, cMid, cBot, lineCol, tieCol, lace) {
+  const { y0, by1, bcy, bhw, bnw, bbw } = B;
+  ctx.beginPath();
+  ctx.moveTo(cx - bhw, y0);
+  ctx.bezierCurveTo(cx - bhw, y0 + (bcy - y0) * 0.62, cx - bnw * 1.5, bcy - (bcy - y0) * 0.32, cx - bnw, bcy);
+  ctx.bezierCurveTo(cx - bnw * 1.5, bcy + (by1 - bcy) * 0.3, cx - bbw, by1 - (by1 - bcy) * 0.42, cx - bbw, by1);
+  ctx.quadraticCurveTo(cx, by1 + 8 * kc, cx + bbw, by1);
+  ctx.bezierCurveTo(cx + bbw, by1 - (by1 - bcy) * 0.42, cx + bnw * 1.5, bcy + (by1 - bcy) * 0.3, cx + bnw, bcy);
+  ctx.bezierCurveTo(cx + bnw * 1.5, bcy - (bcy - y0) * 0.32, cx + bhw, y0 + (bcy - y0) * 0.62, cx + bhw, y0);
+  ctx.quadraticCurveTo(cx, y0 - 6 * kc, cx - bhw, y0);
+  ctx.closePath();
+  const g = ctx.createLinearGradient(cx - bhw, 0, cx + bhw, 0);
+  g.addColorStop(0, cTop); g.addColorStop(0.45, cMid); g.addColorStop(0.72, cTop); g.addColorStop(1, cBot);
+  ctx.fillStyle = g; ctx.fill();
+  // 褶皱线
+  ctx.strokeStyle = lineCol; ctx.lineWidth = 1.2 * kc; ctx.lineCap = 'round';
+  for (const f of [-0.42, 0.12]) {
+    ctx.beginPath();
+    ctx.moveTo(cx + f * bhw, y0 + 7 * kc);
+    ctx.quadraticCurveTo(cx + f * bnw * 2.1, bcy, cx + f * bbw * 1.1, by1 - 5 * kc);
+    ctx.stroke();
+  }
+  if (lace) {
+    // 底部花边
+    ctx.fillStyle = 'rgba(255,253,249,0.95)';
+    const sr = Math.max(3, bbw * 0.55);
+    for (let i = -1; i <= 1; i++) { ctx.beginPath(); ctx.arc(cx + i * sr * 1.35, by1 + 2 * kc, sr, 0, Math.PI); ctx.fill(); }
+  }
+  // 绑带
+  const th = 8 * kc;
+  ctx.fillStyle = tieCol;
+  rr(cx - bnw - 3.5 * kc, bcy - th / 2, bnw * 2 + 7 * kc, th, th / 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(cx, bcy, th * 0.68, 0, TAU); ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,0.35)';
+  ctx.beginPath(); ctx.arc(cx - th * 0.22, bcy - th * 0.22, th * 0.2, 0, TAU); ctx.fill();
+}
+function toggleCurtain(which) {
+  if (!save.curtains) save.curtains = { lace: false, velvet: false };
+  save.curtains[which] = !save.curtains[which];
+  sfxSoft();
+  toast((which === 'lace' ? '白色蕾丝帘' : '灰色丝绒帘') + (save.curtains[which] ? '：展开' : '：挂起'));
+  saveDirty = true;
+  persist();
+}
+function drawCurtains(P, t, W) {
+  const C = curtainGeom(W);
+  const { kc, rodY, vel, lace } = C;
+  // 帘杆
+  ctx.strokeStyle = '#AE8760'; ctx.lineWidth = 6 * kc; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(C.rodX0, rodY); ctx.lineTo(C.rodX1, rodY); ctx.stroke();
+  ctx.fillStyle = '#C9A27A';
+  ctx.beginPath(); ctx.arc(C.rodX0, rodY, 5 * kc, 0, TAU); ctx.fill();
+  ctx.beginPath(); ctx.arc(C.rodX1, rodY, 5 * kc, 0, TAU); ctx.fill();
+  const velvetOpen = curtainOn('velvet'), laceOpen = curtainOn('lace');
+  const LACE_B = ['rgba(255,255,255,0.94)', 'rgba(248,244,238,0.84)', 'rgba(238,232,224,0.82)', 'rgba(190,176,158,0.5)', '#E9B9B0', true];
+  const VEL_B = ['#A2A8B1', '#8A909A', '#747A84', 'rgba(46,50,58,0.32)', '#D8B98C', false];
+  const laceBundles = () => {
+    drawCurtainBundle(lace, lace.bcxL, kc, ...LACE_B);
+    drawCurtainBundle(lace, lace.bcxR, kc, ...LACE_B);
+    const hw = Math.max(lace.bhw, lace.bbw) + 8 * kc;
+    addHit(lace.bcxL - hw, lace.y0 - 6, hw * 2, lace.by1 - lace.y0 + 16, () => toggleCurtain('lace'), false, 'curtain');
+    addHit(lace.bcxR - hw, lace.y0 - 6, hw * 2, lace.by1 - lace.y0 + 16, () => toggleCurtain('lace'), false, 'curtain');
+  };
+  const velvetBundles = () => {
+    drawCurtainBundle(vel, vel.bcxL, kc, ...VEL_B);
+    drawCurtainBundle(vel, vel.bcxR, kc, ...VEL_B);
+    const vhw = Math.max(vel.bhw, vel.bbw) + 9 * kc;
+    addHit(vel.bcxL - vhw, vel.y0 - 6, vhw * 2, vel.by1 - vel.y0 + 16, () => toggleCurtain('velvet'), false, 'curtain');
+    addHit(vel.bcxR - vhw, vel.y0 - 6, vhw * 2, vel.by1 - vel.y0 + 16, () => toggleCurtain('velvet'), false, 'curtain');
+  };
+  // 绘制与登记点击区同序：先画（在下层）的先登记，后画的（在上层）后登记、优先命中
+  if (velvetOpen) {
+    if (laceOpen) {
+      // 两层都展开：丝绒在最外，蕾丝只露出底边一截花边
+      drawLaceClosed(lace);
+      addHit(lace.x0 + 2, vel.y1, lace.x1 - lace.x0 - 4, lace.y1 - vel.y1 + 14, () => toggleCurtain('lace'), false, 'curtain');
+      drawVelvetClosed(vel);
+      addHit(vel.x0, vel.y0 - 8 * kc, vel.x1 - vel.x0, vel.y1 - vel.y0 + 10 * kc, () => toggleCurtain('velvet'), false, 'curtain');
+    } else {
+      // 丝绒展开、蕾丝挂起：蕾丝束叠在丝绒边上，保持可见可点
+      drawVelvetClosed(vel);
+      addHit(vel.x0, vel.y0 - 8 * kc, vel.x1 - vel.x0, vel.y1 - vel.y0 + 10 * kc, () => toggleCurtain('velvet'), false, 'curtain');
+      laceBundles();
+    }
+  } else if (laceOpen) {
+    // 丝绒挂起、蕾丝展开：蕾丝盖住窗，丝绒束在最外
+    drawLaceClosed(lace);
+    addHit(lace.x0, lace.y0, lace.x1 - lace.x0, lace.y1 - lace.y0 + 8, () => toggleCurtain('lace'), false, 'curtain');
+    velvetBundles();
+  } else {
+    // 两层都挂起：蕾丝束靠里，丝绒束靠外
+    laceBundles();
+    velvetBundles();
+  }
 }
 function drawBed(p) {
-  const k = roomK();
+  const k = Math.max(0.58, roomK());
   ctx.save(); ctx.translate(p.x, p.y); ctx.scale(k, k); ctx.translate(-p.x, -p.y);
-  ctx.fillStyle = 'rgba(70,50,30,0.14)';
-  ctx.beginPath(); ctx.ellipse(p.x, p.y + 20, 108, 20, 0, 0, TAU); ctx.fill();
-  ctx.fillStyle = '#B98E62';
-  ctx.beginPath(); ctx.ellipse(p.x, p.y, 102, 31, 0, 0, TAU); ctx.fill();
+  const x = p.x, y = p.y;
+  // 地面影子
+  ctx.fillStyle = 'rgba(70,50,30,0.16)';
+  ctx.beginPath(); ctx.ellipse(x, y + 34, 114, 16, 0, 0, TAU); ctx.fill();
+  // ---- 底座 ----
+  ctx.fillStyle = '#C9A27A';
+  rr(x - 108, y + 22, 216, 14, 7); ctx.fill();
+  // ---- 下层大窝 ----
+  ctx.fillStyle = '#EAD7BB';
+  rr(x - 102, y - 74, 204, 106, 30); ctx.fill();
+  let g = ctx.createLinearGradient(0, y - 74, 0, y + 32);
+  g.addColorStop(0, 'rgba(255,255,255,0.3)');
+  g.addColorStop(0.55, 'rgba(255,255,255,0)');
+  g.addColorStop(1, 'rgba(120,88,54,0.22)');
+  ctx.fillStyle = g; rr(x - 102, y - 74, 204, 106, 30); ctx.fill();
+  // 侧面小爪印装饰
+  ctx.fillStyle = 'rgba(201,162,122,0.75)';
+  ctx.beginPath(); ctx.ellipse(x - 76, y - 10, 7, 5.5, 0, 0, TAU); ctx.fill();
+  for (let i = -1; i <= 1; i++) { ctx.beginPath(); ctx.ellipse(x - 76 + i * 7.5, y - 19, 2.8, 3.6, 0, 0, TAU); ctx.fill(); }
+  ctx.beginPath(); ctx.ellipse(x + 76, y - 10, 7, 5.5, 0, 0, TAU); ctx.fill();
+  for (let i = -1; i <= 1; i++) { ctx.beginPath(); ctx.ellipse(x + 76 + i * 7.5, y - 19, 2.8, 3.6, 0, 0, TAU); ctx.fill(); }
+  // 下层入口（拱形）
+  ctx.fillStyle = '#6E4F3B';
+  ctx.beginPath();
+  ctx.moveTo(x - 42, y + 32);
+  ctx.lineTo(x - 42, y - 14);
+  ctx.arc(x, y - 14, 42, Math.PI, 0);
+  ctx.lineTo(x + 42, y + 32);
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle = 'rgba(40,26,16,0.38)';
+  ctx.beginPath(); ctx.ellipse(x, y - 22, 35, 19, 0, 0, TAU); ctx.fill();
+  // 下层软垫
   ctx.fillStyle = '#F3CFC6';
-  ctx.beginPath(); ctx.ellipse(p.x, p.y - 4, 80, 21, 0, 0, TAU); ctx.fill();
-  ctx.strokeStyle = 'rgba(255,255,255,0.5)'; ctx.lineWidth = 3;
-  ctx.beginPath(); ctx.ellipse(p.x, p.y - 4, 62, 14, 0, 0, TAU); ctx.stroke();
+  ctx.beginPath(); ctx.ellipse(x, y + 23, 38, 10, 0, 0, TAU); ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,0.42)';
+  ctx.beginPath(); ctx.ellipse(x, y + 20, 27, 5, 0, 0, TAU); ctx.fill();
+  // 入口包边
+  ctx.strokeStyle = '#F7E9D2'; ctx.lineWidth = 6; ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(x - 45, y + 31);
+  ctx.lineTo(x - 45, y - 14);
+  ctx.arc(x, y - 14, 45, Math.PI, 0);
+  ctx.lineTo(x + 45, y + 31);
+  ctx.stroke();
+  // ---- 层板 ----
+  ctx.fillStyle = '#D9B98F';
+  rr(x - 80, y - 86, 160, 14, 7); ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,0.25)';
+  rr(x - 72, y - 83, 144, 4, 2); ctx.fill();
+  // ---- 上层小窝 ----
+  ctx.fillStyle = '#F1DFC6';
+  rr(x - 64, y - 146, 128, 76, 24); ctx.fill();
+  g = ctx.createLinearGradient(0, y - 146, 0, y - 70);
+  g.addColorStop(0, 'rgba(255,255,255,0.3)');
+  g.addColorStop(1, 'rgba(120,88,54,0.18)');
+  ctx.fillStyle = g; rr(x - 64, y - 146, 128, 76, 24); ctx.fill();
+  // 上层入口
+  ctx.fillStyle = '#6E4F3B';
+  ctx.beginPath();
+  ctx.moveTo(x - 27, y - 70);
+  ctx.lineTo(x - 27, y - 102);
+  ctx.arc(x, y - 102, 27, Math.PI, 0);
+  ctx.lineTo(x + 27, y - 70);
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle = 'rgba(40,26,16,0.38)';
+  ctx.beginPath(); ctx.ellipse(x, y - 107, 22, 11, 0, 0, TAU); ctx.fill();
+  ctx.fillStyle = '#F3CFC6';
+  ctx.beginPath(); ctx.ellipse(x, y - 76, 24, 6.5, 0, 0, TAU); ctx.fill();
+  ctx.strokeStyle = '#F7E9D2'; ctx.lineWidth = 5;
+  ctx.beginPath();
+  ctx.moveTo(x - 30, y - 70);
+  ctx.lineTo(x - 30, y - 102);
+  ctx.arc(x, y - 102, 30, Math.PI, 0);
+  ctx.lineTo(x + 30, y - 70);
+  ctx.stroke();
+  // 顶部软垫
+  ctx.fillStyle = '#F3CFC6';
+  ctx.beginPath(); ctx.ellipse(x, y - 148, 46, 9, 0, 0, TAU); ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,0.45)';
+  ctx.beginPath(); ctx.ellipse(x, y - 150, 32, 4.5, 0, 0, TAU); ctx.fill();
   ctx.restore();
 }
 function drawLitter(p) {
@@ -1370,6 +1689,7 @@ function drawSunPatch(G) {
 }
 function drawTree(G) {
   const t = G.tree, k = roomK();
+  const kp = k * (isNarrow() ? 0.88 : 1);
   // 影子
   ctx.fillStyle = 'rgba(70,50,30,0.14)';
   ctx.beginPath(); ctx.ellipse(t.x, t.baseY + 24 * k, 98 * k, 16 * k, 0, 0, TAU); ctx.fill();
@@ -1387,25 +1707,25 @@ function drawTree(G) {
   }
   // 中层平台
   ctx.fillStyle = '#A9C6D6';
-  rr(t.x - 66 * k, t.yMid, 132 * k, 14 * k, 7 * k); ctx.fill();
+  rr(t.x - 66 * kp, t.yMid, 132 * kp, 14 * k, 7 * k); ctx.fill();
   ctx.fillStyle = 'rgba(255,255,255,0.25)';
-  rr(t.x - 60 * k, t.yMid + 2 * k, 120 * k, 4 * k, 2 * k); ctx.fill();
+  rr(t.x - 60 * kp, t.yMid + 2 * k, 120 * kp, 4 * k, 2 * k); ctx.fill();
   // 顶层平台
   ctx.fillStyle = '#A9C6D6';
-  rr(t.x - 54 * k, t.yTop, 108 * k, 14 * k, 7 * k); ctx.fill();
+  rr(t.x - 54 * kp, t.yTop, 108 * kp, 14 * k, 7 * k); ctx.fill();
   ctx.fillStyle = 'rgba(255,255,255,0.25)';
-  rr(t.x - 48 * k, t.yTop + 2 * k, 96 * k, 4 * k, 2 * k); ctx.fill();
+  rr(t.x - 48 * kp, t.yTop + 2 * k, 96 * kp, 4 * k, 2 * k); ctx.fill();
   // 顶层软垫
   ctx.fillStyle = '#F0C8BE';
-  ctx.beginPath(); ctx.ellipse(t.x + 6 * k, t.yTop - 2 * k, 36 * k, 7 * k, 0, 0, TAU); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(t.x + 6 * kp, t.yTop - 2 * k, 36 * kp, 7 * k, 0, 0, TAU); ctx.fill();
   // 吊着的毛球
   const sway = Math.sin(state.time * 1.8) * 6 * k;
   ctx.strokeStyle = 'rgba(120,95,70,0.5)'; ctx.lineWidth = 1.6 * k;
-  ctx.beginPath(); ctx.moveTo(t.x + 48 * k, t.yTop + 12 * k); ctx.lineTo(t.x + 48 * k + sway, t.yTop + 46 * k); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(t.x + 48 * kp, t.yTop + 12 * k); ctx.lineTo(t.x + 48 * kp + sway, t.yTop + 46 * k); ctx.stroke();
   ctx.fillStyle = '#F2A65A';
-  ctx.beginPath(); ctx.arc(t.x + 48 * k + sway, t.yTop + 52 * k, 7 * k, 0, TAU); ctx.fill();
+  ctx.beginPath(); ctx.arc(t.x + 48 * kp + sway, t.yTop + 52 * k, 7 * k, 0, TAU); ctx.fill();
   ctx.fillStyle = 'rgba(255,255,255,0.35)';
-  ctx.beginPath(); ctx.arc(t.x + 46 * k + sway, t.yTop + 50 * k, 2.4 * k, 0, TAU); ctx.fill();
+  ctx.beginPath(); ctx.arc(t.x + 46 * kp + sway, t.yTop + 50 * k, 2.4 * k, 0, TAU); ctx.fill();
 }
 function drawRoom(P, t) {
   const G = roomGeom();
@@ -1413,7 +1733,8 @@ function drawRoom(P, t) {
   let g = ctx.createLinearGradient(0, 0, 0, floorY);
   g.addColorStop(0, P.wallTop); g.addColorStop(1, P.wallBot);
   ctx.fillStyle = g; ctx.fillRect(0, 0, VW, floorY);
-  drawWindow(P, t);
+  const W = windowGeom();
+  drawWindow(P, t, W);
   // 踢脚线
   ctx.fillStyle = P.baseboard; ctx.fillRect(0, floorY - 14, VW, 14);
   // 地板
@@ -1425,13 +1746,15 @@ function drawRoom(P, t) {
     const y = floorY + 30 + i * ((VH - floorY) / 6);
     ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(VW, y); ctx.stroke();
   }
+  // 落地窗帘（两层：白色蕾丝 + 灰色丝绒）
+  drawCurtains(P, t, W);
   // 地毯
   ctx.fillStyle = P.rug;
   ctx.beginPath(); ctx.ellipse(G.rug.x, G.rug.y, G.rug.rx, G.rug.ry, 0, 0, TAU); ctx.fill();
   ctx.strokeStyle = 'rgba(255,255,255,0.38)'; ctx.lineWidth = 4;
   ctx.beginPath(); ctx.ellipse(G.rug.x, G.rug.y, G.rug.rx * 0.82, G.rug.ry * 0.78, 0, 0, TAU); ctx.stroke();
-  // 白天窗边的光斑
-  if (P.sunPatch) drawSunPatch(G);
+  // 白天窗边的光斑（丝绒帘展开盖住窗时没有直射光）
+  if (P.sunPatch && !curtainOn('velvet')) drawSunPatch(G);
   // 猫爬架 / 猫窝 / 猫砂盆 / 粮碗
   drawTree(G);
   drawBed(G.bed);
@@ -1907,7 +2230,7 @@ function text(str, x, y, size, color, align = 'left', weight = 600) {
   ctx.fillText(str, x, y);
 }
 let modalHitStart = 0;   // 弹窗打开时：只认这之后登记的点击区，弹窗遮住底下的按钮就点不到
-function addHit(x, y, w, h, fn, modal) { hits.push({ x, y, w, h, fn, modal: !!modal }); }
+function addHit(x, y, w, h, fn, modal, tag) { hits.push({ x, y, w, h, fn, modal: !!modal, tag }); }
 function hitTest(x, y, modalOnly) {
   for (let i = hits.length - 1; i >= (modalOnly ? modalHitStart : 0); i--) {
     const h = hits[i];
@@ -1974,7 +2297,7 @@ function drawTopBar() {
       ctx.save(); ctx.translate(x + 21, y + chh / 2 + 1);
       drawHead(b, 11.5, isLeft ? 'sleep' : 'open', state.time, false, whiteAmtOf(state.now - c.bornAt));
       ctx.restore();
-      text(c.name, x + 38, y + chh / 2 + 5, 13, INK, 'left', 800);
+      text(fitText(c.name, cw - 38 - (isLeft ? 30 : 6), 13, 800), x + 38, y + chh / 2 + 5, 13, INK, 'left', 800);
       if (isLeft) text('离家', x + cw - 6, y + chh / 2 + 4, 10.5, '#B05A4C', 'right', 600);
     } else {
       ctx.save();
@@ -2065,8 +2388,13 @@ function drawStatusCard() {
   ctx.strokeStyle = PANEL_BD; ctx.lineWidth = 1.2; ctx.stroke();
   const b = BREED_BY_ID[c.breed];
   const T = traitOf(c);
-  text(c.name, x + 12, y + (narrow ? 22 : 25), narrow ? 14.5 : 16, INK, 'left', 800);
-  text(c.name.length >= 5 ? T.trait : b.name + ' · ' + T.trait, x + w - 12, y + (narrow ? 21 : 24), narrow ? 10.5 : 11.5, SUB, 'right', 500);
+  const nameFS = narrow ? 14.5 : 16, subFS = narrow ? 10.5 : 11.5;
+  text(fitText(c.name, w - 24 - 70, nameFS, 800), x + 12, y + (narrow ? 22 : 25), nameFS, INK, 'left', 800);
+  const subMax = w - 12 - textW(fitText(c.name, w - 24 - 70, nameFS, 800), nameFS, 800) - 12 - 10;
+  let subStr = c.name.length >= 5 ? T.trait : b.name + ' · ' + T.trait;
+  if (textW(subStr, subFS, 500) > subMax) subStr = T.trait;
+  if (textW(subStr, subFS, 500) > subMax) subStr = '';
+  if (subStr) text(subStr, x + w - 12, y + (narrow ? 21 : 24), subFS, SUB, 'right', 500);
   const rows = [
     ['饱食', c.full, '#E8A04A'],
     ['心情', c.mood, '#6FB07A'],
@@ -2185,7 +2513,7 @@ function adoptLayout() {
     const cardW = Math.floor((cw - pad * 2 - gap * (cols - 1)) / cols);
     const top = 54, nameH = 44, btnH = 46, mid = 12, n2b = 12, bot = 12;
     const availH = VH - 16;
-    const cardH = clamp(Math.floor((availH - top - nameH - btnH - mid - n2b - bot - gap * (rows - 1)) / rows), 92, 136);
+    const cardH = clamp(Math.floor((availH - top - nameH - btnH - mid - n2b - bot - gap * (rows - 1)) / rows), 84, 136);
     const ch = top + rows * cardH + gap * (rows - 1) + mid + nameH + n2b + btnH + bot;
     const cx = (VW - cw) / 2, cy = Math.max(8, (VH - ch) / 2 - 4);
     const gridY = cy + top;
@@ -2217,7 +2545,13 @@ function drawAdoptModal() {
   ctx.strokeStyle = 'rgba(150,120,90,0.3)'; ctx.lineWidth = 1.4;
   rr(cx, cy, cw, ch, 22); ctx.stroke();
   text('领养一只小猫', cx + pad, cy + (narrow ? 36 : 44), narrow ? 20 : 24, INK, 'left', 800);
-  text('挑一种花色，再给它起个名字', cx + cw - pad, cy + (narrow ? 35 : 42), narrow ? 11.5 : 13, SUB, 'right', 500);
+  if (state.adopt.first) {
+    // 第一次打开（还没领养）：在这里给老玩家留一个恢复旧备份的入口
+    const bw = narrow ? 104 : 120, bh = narrow ? 32 : 34;
+    drawBtn('有备份？导入', cx + cw - pad - bw, cy + (narrow ? 14 : 16), bw, bh, 'plain', () => fileInput.click(), true);
+  } else {
+    text('挑一种花色，再给它起个名字', cx + cw - pad, cy + (narrow ? 35 : 42), narrow ? 11.5 : 13, SUB, 'right', 500);
+  }
   // 八张花色卡
   for (let i = 0; i < BREEDS.length; i++) {
     const b = BREEDS[i];
@@ -2619,8 +2953,8 @@ function onDown(x, y) {
     return;
   }
   const h = hitTest(x, y);
-  if (h) { h.fn(); return; }
   const c = catAt(x, y);
+  if (h && !(h.tag === 'curtain' && c)) { h.fn(); return; }
   if (c) { selectCat(c.id); petCat(c); return; }
 }
 function onKey(e) {
