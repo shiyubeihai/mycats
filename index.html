@@ -71,6 +71,9 @@ window.addEventListener('error', function (e) {
 const TAU = Math.PI * 2;
 const SEC = 1000, MIN = 60000, HOUR = 3600000, DAY = 86400000;
 const SAVE_KEY = 'catgame.save.v1';
+const LOG_CAP = 8000;        // 回忆簿日志总量上限
+const LOG_WARN = 7600;       // 到这里开始提醒备份
+const LIFE_MIN = 2, LIFE_MAX = 5;   // 每天生活日志最少 / 最多条数
 const MAX_CATS = 3;
 const LEAVE_DAYS = 30;      // 超过 30 天不出现：离家出走
 const GONE_DAYS = 90;       // 超过 90 天不出现：永不再回来
@@ -125,15 +128,24 @@ function affLevel(v) {
   return '陌生';
 }
 
-// 成长阶段（按到家后的天数）
+// 成长阶段：幼猫 → 未成年猫 → 成年猫 → 老年猫（预期寿命的最后 3 年，按每只猫自己的寿命算）
+const ELDER_YEARS = 3;
 const STAGES = [
-  { id: 'kitten', name: '幼猫', maxDays: 182.6, scale: 0.62 },
-  { id: 'teen', name: '少年猫', maxDays: 547.5, scale: 0.80 },
-  { id: 'adult', name: '成年猫', maxDays: 2555, scale: 1.00 },
-  { id: 'middle', name: '中年猫', maxDays: 4380, scale: 1.00 },
-  { id: 'elder', name: '老年猫', maxDays: 6205, scale: 0.97 },
-  { id: 'senior', name: '高龄猫', maxDays: Infinity, scale: 0.94 },
+  { id: 'kitten', name: '幼猫', maxDays: 182.6, scale: 0.62, desc: '刚到家的小不点，好奇心比胆子大。' },
+  { id: 'teen', name: '未成年猫', maxDays: 547.5, scale: 0.80, desc: '正在长身体，精力旺盛，爱闹腾。' },
+  { id: 'adult', name: '成年猫', maxDays: Infinity, scale: 1.00, desc: '身强体壮，性格稳定，是家里最可靠的伙伴。' },
+  { id: 'elder', name: '老年猫', maxDays: Infinity, scale: 0.95, desc: '步入晚年，爱睡爱晒太阳，更需要陪伴。' },
 ];
+// 每种性格的一句话说明（档案里用）
+const TRAIT_DESC = {
+  '最懒': '能躺着绝不坐着，晒太阳和睡觉是头等大事。',
+  '聪明敏感': '学东西快，心思也细，环境一变就会警觉。',
+  '乖巧': '脾气好，安安静静，很少闯祸。',
+  '独立': '有自己的主意，不喜欢被抱，但会默默陪着你。',
+  '最粘人': '走哪跟哪，最需要被摸摸，摸得越多越开心。',
+  '沉稳': '情绪最稳定，作息最规律，像个可靠的大哥哥。',
+  '娇气': '嘴刁，一饿就来催饭，饱食度掉得最快。',
+};
 const NAMES = ['汤圆', '年糕', '芝麻', '豆包', '团子', '布丁', '奶糖', '栗子', '土豆', '可乐', '麻薯', '花卷', '小米', '糯米', '阿福', '元宝', '煤球', '雪球', '馒头', '橘子'];
 
 /* ===================== 2. 工具 ===================== */
@@ -154,6 +166,10 @@ function fmtDate(ms) {
 function fmtMD(ms) {
   const d = new Date(ms);
   return pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+}
+function fmtHM(ms) {
+  const d = new Date(ms);
+  return pad2(d.getHours()) + ':' + pad2(d.getMinutes());
 }
 function fmtAge(ms) {
   const d = Math.max(0, ms) / DAY;
@@ -226,6 +242,7 @@ function defaultSave(now) {
     v: 2, started: false, lastSeen: now, cats: [], bowl: 0, litter: 20,
     memories: [], log: [], muted: false, selected: null, nextId: 1,
     curtains: { lace: false, velvet: false },     // 窗帘：true = 展开（盖住窗），false = 挂起（收拢在两侧）
+    logTrimmed: false,                            // 日志超出上限被清理过
     obs: freshObs(fmtDate(now)),
   };
 }
@@ -274,7 +291,7 @@ function normalizeSave(o, now) {
     const cat = {
       id: (typeof c.id === 'string' && c.id) ? c.id : ('c' + (s.nextId++)),
       name, breed, bornAt: Math.min(c.bornAt, now + DAY),
-      stageIdx: Math.max(0, Math.min(5, Math.round(num(c.stageIdx, 0, 5, 0)))),
+      stageIdx: Math.max(0, Math.min(STAGES.length - 1, Math.round(num(c.stageIdx, 0, STAGES.length - 1, 0)))),
       lifespanMs: num(c.lifespanMs, LIFE_MIN_Y * 365.25 * DAY, LIFE_MAX_Y * 365.25 * DAY, Math.round(rand(LIFE_MIN_Y, LIFE_MAX_Y) * 365.25 * DAY)),
       full: num(c.full, 0, 100, 80), mood: num(c.mood, 0, 100, 85), bond: bondV,
       status, endAt: null, left: null,
@@ -307,7 +324,8 @@ function normalizeSave(o, now) {
   }
   // 大事记 + 生活小记（k: 'major' | 'life'）
   if (Array.isArray(o.log)) {
-    for (const l of o.log.slice(-200)) {
+    s.logTrimmed = !!o.logTrimmed;
+    for (const l of o.log.slice(-LOG_CAP)) {
       if (!l || typeof l !== 'object' || typeof l.text !== 'string') continue;
       s.log.push({ t: num(l.t, 0, now + DAY, now), text: l.text.slice(0, 80), k: l.k === 'life' ? 'life' : 'major' });
     }
@@ -483,6 +501,9 @@ const state = {
   time: 0,
   forceHour: null,        // 调试用：强制时段（平时为 null，按真实时间）
   mouse: { x: -1, y: -1 },
+  memPage: 0, memPrev: [],  // 回忆簿日志分页（起始下标 + 上一页栈）
+  profileId: null, profileBack: '',   // 猫咪档案：看的是哪只、关闭后回到哪
+  lifeNext: 0,              // 下一条自动日常的时间
 };
 let rt = {};              // 每只猫的实时状态（不存档）
 const hits = [];
@@ -493,10 +514,13 @@ const stars = (() => { const a = []; for (let i = 0; i < 26; i++) a.push({ x: 0.
 /* ===================== 6. 规则：年龄 / 阶段 / 需求 / 缺席 / 寿命 ===================== */
 function homeCats() { return save.cats.filter(c => c.status === 'home'); }
 function selectedCat() { return save.cats.find(c => c.id === state.selected && c.status === 'home') || null; }
-function stageOf(ageMs) {
+function stageOf(ageMs, lifespanMs) {
   const d = Math.max(0, ageMs) / DAY;
-  for (const s of STAGES) if (d < s.maxDays) return s;
-  return STAGES[STAGES.length - 1];
+  if (d < STAGES[0].maxDays) return STAGES[0];
+  if (d < STAGES[1].maxDays) return STAGES[1];
+  const L = (typeof lifespanMs === 'number' && lifespanMs > 0) ? lifespanMs : LIFE_MAX_Y * 365.25 * DAY;
+  if (ageMs >= L - ELDER_YEARS * 365.25 * DAY) return STAGES[3];
+  return STAGES[2];
 }
 function whiteAmtOf(ageMs) {
   const d = ageMs / DAY;
@@ -504,11 +528,11 @@ function whiteAmtOf(ageMs) {
 }
 // 猫的绘制比例：阶段体型 × 花色基础体型（西伯利亚森林猫明显更大）
 function catScale(cat, now) {
-  return stageOf(now - cat.bornAt).scale * 1.16 * catK() * (BREED_BY_ID[cat.breed].size || 1);
+  return stageOf(now - cat.bornAt, cat.lifespanMs).scale * 1.16 * catK() * (BREED_BY_ID[cat.breed].size || 1);
 }
 function addLog(sv, t, text, kind) {
   sv.log.push({ t, text, k: kind === 'life' ? 'life' : 'major' });
-  if (sv.log.length > 200) sv.log.splice(0, sv.log.length - 200);
+  if (sv.log.length > LOG_CAP) { sv.log.splice(0, sv.log.length - LOG_CAP); sv.logTrimmed = true; }
 }
 // 当前小时（调试可用 state.forceHour 覆盖）
 function curHour() {
@@ -522,9 +546,122 @@ const GREET_LINES = {
   night: ['夜里安安静静的，{name} 的眼睛在黑暗里亮亮的。', '夜深了，{name} 还精神着，大概又在盘算半夜跑酷。'],
 };
 const PAIR_LINES = ['家里的猫都还好，{a} 和 {b} 挤在一起，谁也不让谁。', '今天也一样，{a} 走到哪，{b} 就跟到哪。'];
+/* ---- 回忆簿日志：每天 2–5 条，总量上限 8000 条 ---- */
+const LIFE_POOLS = {
+  dawn: [
+    '{name} 起得最早，蹲在饭碗旁边等早饭，尾巴一下一下地敲着地板。',
+    '清早的光线里，{name} 伸了个长长的懒腰，开始巡视整个家。',
+    '早上有点凉，{name} 把自己缩成一团，窝在猫爬架下面不肯出来。',
+    '{a} 和 {b} 挤在窗边看日出，谁也不肯先挪窝。',
+  ],
+  morning: [
+    '上午的阳光正好，{name} 把自己摊成一张猫饼，晒得暖烘烘的。',
+    '{name} 追着一粒灰尘跳来跳去，忙活了好一阵子。',
+    '{a} 给 {b} 舔了舔耳朵，{b} 一脸不情愿，却也没躲开。',
+    '{name} 把小球拨到了沙发底下，蹲在那儿研究了半天。',
+  ],
+  noon: [
+    '午饭点到了，{name} 围着人转了两圈，确认没有加餐才罢休。',
+    '午后安安静静的，{name} 打了个大哈欠，趴下开始午睡。',
+    '{a} 和 {b} 并排睡着，一个打呼，一个蹬腿。',
+    '吃完午饭，{name} 慢悠悠地舔了半天爪子，讲究得很。',
+  ],
+  afternoon: [
+    '下午的太阳斜斜的，{name} 追着自己的影子玩了一会儿。',
+    '{name} 趴在窗边看外面的鸟，尾巴尖轻轻晃着。',
+    '{a} 和 {b} 在客厅里追来追去，闹腾完又凑在一起舔毛。',
+    '下午有点困，{name} 靠在纸箱边上眯了一小觉。',
+  ],
+  dusk: [
+    '傍晚的光很柔和，{name} 蹲在猫爬架顶上，看天色一点点暗下去。',
+    '晚饭时间，{name} 准时出现在碗边，盯着人看。',
+    '{a} 和 {b} 挤在窗边看路灯一盏一盏亮起来。',
+    '{name} 在屋里慢悠悠地走了一圈，像在检查门窗。',
+  ],
+  night: [
+    '夜深了，{name} 的眼睛在黑暗里亮亮的，精神得很。',
+    '睡前，{name} 绕着自己的尾巴转了半圈，找了个舒服的姿势趴下。',
+    '{name} 蹲在窗边看月亮，一动不动，像一尊小雕像。',
+    '{a} 和 {b} 追着跑过客厅，地板被踩得咚咚响。',
+  ],
+  late: [
+    '半夜，{name} 轻轻跳上床，确认人睡着了才走开。',
+    '凌晨的屋子很安静，{name} 在黑暗里睁着眼睛听了一会儿外面的动静。',
+    '{name} 半夜起来吃了几口粮，又回去接着睡了。',
+    '{a} 和 {b} 半夜不知为了什么对视了半天，最后各自散了。',
+  ],
+};
+function lifePoolFor(h) {
+  if (h >= 5 && h < 9) return LIFE_POOLS.dawn;
+  if (h >= 9 && h < 12) return LIFE_POOLS.morning;
+  if (h >= 12 && h < 15) return LIFE_POOLS.noon;
+  if (h >= 15 && h < 18) return LIFE_POOLS.afternoon;
+  if (h >= 18 && h < 21) return LIFE_POOLS.dusk;
+  if (h >= 21) return LIFE_POOLS.night;
+  return LIFE_POOLS.late;
+}
+function makeLifeLine(now) {
+  const homes = homeCats();
+  if (!homes.length) return '';
+  const pool = lifePoolFor(new Date(now).getHours());
+  const recent = {};
+  for (const l of save.log.slice(-8)) recent[l.text] = true;
+  for (let tries = 0; tries < 8; tries++) {
+    const tpl = pool[Math.floor(Math.random() * pool.length)];
+    if (tpl.indexOf('{b}') >= 0 && homes.length < 2) continue;
+    const a = homes[Math.floor(Math.random() * homes.length)];
+    let b = homes[Math.floor(Math.random() * homes.length)];
+    if (b.id === a.id) b = homes[(homes.indexOf(a) + 1) % homes.length];
+    const line = tpl.replace(/\{name\}/g, a.name).replace(/\{a\}/g, a.name).replace(/\{b\}/g, b.name);
+    if (!recent[line]) return line;
+  }
+  return '';
+}
+function lifeCountOn(day) {
+  let n = 0;
+  for (const l of save.log) if (l.k === 'life' && fmtDate(l.t) === day) n++;
+  return n;
+}
+// 往回忆簿里加一条日常：当天满 LIFE_MAX 条就不再加
+function addLifeLog(t, text) {
+  if (!text) return false;
+  if (lifeCountOn(fmtDate(t)) >= LIFE_MAX) return false;
+  addLog(save, t, text, 'life');
+  return true;
+}
 function lifeLog(text) {
-  addLog(save, state.now, text, 'life');
+  if (!addLifeLog(state.now, text)) return false;
   saveDirty = true;
+  return true;
+}
+// 每天最少 LIFE_MIN 条；打开时按当下时段补到 2–4 条（时间戳散在当天早些时候）
+function bootLifeTarget(now) {
+  const h = new Date(now).getHours();
+  return clamp(h < 12 ? 2 : h < 18 ? 3 : 4, LIFE_MIN, LIFE_MAX);
+}
+function fillDayLife(now, target) {
+  const day = fmtDate(now);
+  let n = lifeCountOn(day);
+  if (n >= target) return;
+  const d0 = new Date(now); d0.setHours(0, 0, 0, 0);
+  const dayStart = d0.getTime();
+  let guard = 0;
+  while (n < target && guard++ < LIFE_MAX) {
+    const text = makeLifeLine(now);
+    if (!text) break;
+    const back = (target - 1 - n) * rand(25, 60) * MIN + rand(0, 8) * MIN;
+    const t = clamp(now - back, dayStart + MIN, now);
+    addLog(save, t, text, 'life');
+    n++;
+  }
+  saveDirty = true;
+}
+function checkLogCap(now) {
+  if (save.log.length >= LOG_WARN && onceToday('logwarn')) {
+    toast(save.log.length >= LOG_CAP
+      ? '回忆簿日志已满 ' + LOG_CAP + ' 条，最早的记录会被清理，请尽快导出备份'
+      : '回忆簿日志已有 ' + save.log.length + ' 条，快记满了，记得去「备份」导出一份');
+  }
 }
 function obsFor(cat) {
   if (!save.obs || typeof save.obs !== 'object') save.obs = freshObs(todayStr());
@@ -558,7 +695,7 @@ function digestObs(obs, now) {
     else if (s.play >= 3) text = '昨天 ' + c.name + ' 玩得可疯了，晚上倒头就睡。';
     else if (s.sunny > 60) text = '昨天阳光不错，' + c.name + ' 在光斑里赖了很久。';
     else if (s.pets >= 8) text = '昨天 ' + c.name + ' 被摸得心满意足，走哪跟哪。';
-    if (text) { addLog(save, now, text, 'life'); written++; }
+    if (text && addLifeLog(now, text)) written++;
   }
 }
 function dayGreeting(now) {
@@ -572,15 +709,19 @@ function dayGreeting(now) {
   const a = homes[Math.floor(Math.random() * homes.length)];
   let b = homes[Math.floor(Math.random() * homes.length)];
   if (b.id === a.id) b = homes[(homes.indexOf(a) + 1) % homes.length];
-  addLog(save, now, tpl.replace(/\{name\}/g, a.name).replace(/\{a\}/g, a.name).replace(/\{b\}/g, b.name), 'life');
+  addLifeLog(now, tpl.replace(/\{name\}/g, a.name).replace(/\{a\}/g, a.name).replace(/\{b\}/g, b.name));
 }
 function obsDayCheck(now) {
   const today = fmtDate(now);
-  if (!save.obs || typeof save.obs !== 'object') { save.obs = freshObs(today); return; }
-  if (save.obs.day === today) return;
-  digestObs(save.obs, now);
-  save.obs = freshObs(today);
-  dayGreeting(now);
+  if (!save.obs || typeof save.obs !== 'object') save.obs = freshObs(today);
+  else if (save.obs.day !== today) {
+    if (!save.obs.flags) save.obs.flags = {};   // 保留跨日之前的标记（logwarn 由 onceToday 判）
+    digestObs(save.obs, now);
+    save.obs = freshObs(today);
+    dayGreeting(now);
+  }
+  fillDayLife(now, bootLifeTarget(now));
+  checkLogCap(now);
 }
 function decaySave(sv, ms) {
   const days = ms / DAY;
@@ -677,7 +818,7 @@ function applyTime(sv, now, touch) {
 function checkStages(now, silent) {
   for (const c of save.cats) {
     if (c.status !== 'home' && c.status !== 'left') continue;
-    const st = stageOf(now - c.bornAt);
+    const st = stageOf(now - c.bornAt, c.lifespanMs);
     const si = STAGES.indexOf(st);
     if (si > (c.stageIdx | 0)) {
       c.stageIdx = si;
@@ -809,8 +950,8 @@ function assignBedSpot(c) {
     const occ = R2.bed || (R2.pose === 'walk' && R2.thenPose === 'bed' ? R2.bedWant : null);
     if (occ) taken[occ] = true;
   }
-  // 按体型（与屏幕无关）：小猫 / 少年猫 / 小体型能上上层，成年大猫只进下层
-  const sz = stageOf(now - c.bornAt).scale * (BREED_BY_ID[c.breed].size || 1);
+  // 按体型（与屏幕无关）：幼猫 / 未成年猫 / 小体型能上上层，成年大猫只进下层
+  const sz = stageOf(now - c.bornAt, c.lifespanMs).scale * (BREED_BY_ID[c.breed].size || 1);
   if (sz <= 0.85 && !taken.upper) return 'upper';
   if (!taken.lower) return 'lower';
   return null;
@@ -820,8 +961,8 @@ function chooseNext(c, R, now) {
   const hour = curHour();
   const night = hour >= 22 || hour < 6;
   const nap = hour >= 12 && hour < 15;
-  const st = stageOf(now - c.bornAt);
-  const old = st.id === 'elder' || st.id === 'senior';
+  const st = stageOf(now - c.bornAt, c.lifespanMs);
+  const old = st.id === 'elder';
   const kit = st.id === 'kitten';
   const rk = roomK(), ck = catK(), bd = band();
   // 在猫爬架上待够了：先跳下来，再决定下一步
@@ -948,7 +1089,7 @@ function updateCats(dt) {
     if (c.status !== 'home') continue;
     const R = rt[c.id];
     if (!R) continue;
-    const st = stageOf(now - c.bornAt);
+    const st = stageOf(now - c.bornAt, c.lifespanMs);
     // 打闹中：两只猫凑到一起互相扑
     const WR = state.wrestle;
     if (WR && (WR.a === c.id || WR.b === c.id)) {
@@ -1878,7 +2019,7 @@ function drawHead(b, r, mode, t, blink, whiteAmt) {
   }
   // 长毛脸颊绒毛
   if (flat || b.ruff) {
-    const ck = b.shag ? 1.32 : 1;
+    const ck = b.shag ? 1.55 : 1;
     ctx.fillStyle = b.base;
     for (const sgn of [-1, 1]) {
       ctx.beginPath();
@@ -1888,6 +2029,21 @@ function drawHead(b, r, mode, t, blink, whiteAmt) {
       ctx.lineTo(sgn * rx * 1.16 * ck, ry * 0.5);
       ctx.lineTo(sgn * rx * 0.76, ry * 0.44);
       ctx.closePath(); ctx.fill();
+    }
+    // 西伯利亚：脸颊下方和下巴再加两层绒毛
+    if (b.shag) {
+      for (const sgn of [-1, 1]) {
+        ctx.beginPath();
+        ctx.moveTo(sgn * rx * 0.86, ry * 0.34);
+        ctx.lineTo(sgn * rx * 1.34, ry * 0.62);
+        ctx.lineTo(sgn * rx * 0.84, ry * 0.68);
+        ctx.closePath(); ctx.fill();
+        ctx.beginPath();
+        ctx.moveTo(sgn * rx * 0.26, ry * 0.56);
+        ctx.lineTo(sgn * rx * 0.42, ry * 0.92);
+        ctx.lineTo(sgn * rx * 0.08, ry * 0.76);
+        ctx.closePath(); ctx.fill();
+      }
     }
   }
   // 虎斑额纹与颊纹
@@ -1973,24 +2129,61 @@ function drawHead(b, r, mode, t, blink, whiteAmt) {
   }
 }
 
+// 西伯利亚森林猫拖地的大尾巴：粗尾从 (x0,y0) 弯到地面 (x1,y1)，再拖出尾尖到 (tx,ty)
+function drawShagPlume(x0, y0, cx, cy, x1, y1, tx, ty, w, b, seed) {
+  ctx.lineCap = 'round';
+  const dir = x1 >= x0 ? 1 : -1;
+  // 底部毛簇先画（在尾身后面露出毛边）
+  ctx.fillStyle = b.base;
+  for (let i = 0; i < 5; i++) {
+    const u = 0.3 + i * 0.15;
+    const px = x0 + (x1 - x0) * u;
+    const py = y0 + (y1 - y0) * u + w * 0.34;
+    ctx.beginPath();
+    ctx.moveTo(px - w * 0.34, py - w * 0.28);
+    ctx.lineTo(px + dir * Math.sin(i * 1.7 + seed) * 3.5, py + w * 0.42);
+    ctx.lineTo(px + w * 0.34, py - w * 0.28);
+    ctx.closePath(); ctx.fill();
+  }
+  ctx.strokeStyle = b.base; ctx.lineWidth = w;
+  ctx.beginPath(); ctx.moveTo(x0, y0); ctx.quadraticCurveTo(cx, cy, x1, y1); ctx.stroke();
+  // 尾尖
+  ctx.lineWidth = w * 0.8;
+  ctx.beginPath(); ctx.moveTo(x1, y1); ctx.quadraticCurveTo((x1 + tx) / 2, (y1 + ty) / 2 + 4, tx, ty); ctx.stroke();
+  ctx.beginPath(); ctx.arc(tx, ty, w * 0.4, 0, TAU); ctx.fill(); ctx.fillStyle = b.base;
+  if (b.stripe) {
+    ctx.strokeStyle = b.stripe; ctx.lineWidth = w * 0.24; ctx.setLineDash([5, 14]);
+    ctx.beginPath(); ctx.moveTo(x0, y0); ctx.quadraticCurveTo(cx, cy, x1, y1); ctx.stroke();
+    ctx.setLineDash([]);
+  }
+}
 function drawCatSit(cat, b, pose, t, R, whiteAmt) {
   const fluffy = (b.fluffy || 0) >= 0.6;
-  const tailW = 10 + 7 * Math.min(1.25, b.fluffy || 0);
-  // 尾巴
-  const sw = Math.sin(t * 1.5 + R.x * 0.01) * (b.shag ? 9 : 6);
+  const tailW = b.shag ? 21 : 10 + 7 * Math.min(1.25, b.fluffy || 0);
+  // 尾巴：西伯利亚的大尾巴垂到地上拖着；其余猫竖在身侧
   ctx.lineCap = 'round';
-  ctx.strokeStyle = b.base; ctx.lineWidth = tailW;
-  ctx.beginPath();
-  ctx.moveTo(24, -8);
-  ctx.bezierCurveTo(52, -2, 62 + sw * 0.4, -30, 48 + sw, -54);
-  ctx.stroke();
-  if (b.coat === 'tuxedo') {
-    ctx.strokeStyle = b.belly; ctx.lineWidth = tailW * 0.92;
-    ctx.beginPath(); ctx.moveTo(52 + sw * 0.6, -46); ctx.lineTo(48 + sw, -55); ctx.stroke();
-  } else if (b.stripe) {
-    ctx.strokeStyle = b.stripe; ctx.lineWidth = tailW * 0.5; ctx.setLineDash([3, 9]);
-    ctx.beginPath(); ctx.moveTo(24, -8); ctx.bezierCurveTo(52, -2, 62 + sw * 0.4, -30, 48 + sw, -54); ctx.stroke();
-    ctx.setLineDash([]);
+  const sw = Math.sin(t * 1.5 + R.x * 0.01) * (b.shag ? 3 : 6);
+  if (b.shag) {
+    drawShagPlume(22, -10, 62, -6, 84 + sw, 1.5, 100 + sw, -4 + sw * 0.4, 21, b, sw);
+  } else {
+    ctx.strokeStyle = b.base; ctx.lineWidth = tailW;
+    ctx.beginPath();
+    ctx.moveTo(24, -8);
+    ctx.bezierCurveTo(52, -2, 62 + sw * 0.4, -30, 48 + sw, -54);
+    ctx.stroke();
+    if (b.coat === 'tuxedo') {
+      ctx.strokeStyle = b.belly; ctx.lineWidth = tailW * 0.92;
+      ctx.beginPath(); ctx.moveTo(52 + sw * 0.6, -46); ctx.lineTo(48 + sw, -55); ctx.stroke();
+    } else if (b.stripe) {
+      ctx.strokeStyle = b.stripe; ctx.lineWidth = tailW * 0.5; ctx.setLineDash([3, 9]);
+      ctx.beginPath(); ctx.moveTo(24, -8); ctx.bezierCurveTo(52, -2, 62 + sw * 0.4, -30, 48 + sw, -54); ctx.stroke();
+      ctx.setLineDash([]);
+    }
+  }
+  // 西伯利亚：比身子宽一圈的蓬松轮廓
+  if (b.shag) {
+    ctx.fillStyle = b.base;
+    ctx.beginPath(); ctx.ellipse(0, -34, 44, 40, 0, 0, TAU); ctx.fill();
   }
   // 身体
   ctx.fillStyle = b.base;
@@ -2019,25 +2212,26 @@ function drawCatSit(cat, b, pose, t, R, whiteAmt) {
   if (fluffy) {
     ctx.fillStyle = b.belly;
     if (b.shag) {
-      // 西伯利亚：厚厚一圈围脖
-      ctx.beginPath(); ctx.ellipse(0, -63, 30, 16, 0, 0, TAU); ctx.fill();
-      ctx.beginPath(); ctx.ellipse(-13, -53, 20, 13, 0.35, 0, TAU); ctx.fill();
-      ctx.beginPath(); ctx.ellipse(13, -53, 20, 13, -0.35, 0, TAU); ctx.fill();
+      // 西伯利亚：厚厚一圈大围脖
+      ctx.beginPath(); ctx.ellipse(0, -62, 36, 20, 0, 0, TAU); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(-17, -52, 23, 15, 0.35, 0, TAU); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(17, -52, 23, 15, -0.35, 0, TAU); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(0, -50, 21, 14, 0, 0, TAU); ctx.fill();
     } else {
       ctx.beginPath(); ctx.ellipse(0, -62, 24, 13, 0, 0, TAU); ctx.fill();
       ctx.beginPath(); ctx.ellipse(0, -50, 17, 12, 0, 0, TAU); ctx.fill();
     }
   }
-  // 西伯利亚：身体两侧蓬松的毛边
+  // 西伯利亚：身体两侧蓬松的长毛
   if (b.shag) {
     ctx.fillStyle = b.base;
     for (const sgn of [-1, 1]) {
-      for (let i = 0; i < 3; i++) {
-        const yy = -14 - i * 17;
+      for (let i = 0; i < 4; i++) {
+        const yy = -8 - i * 15;
         ctx.beginPath();
-        ctx.moveTo(sgn * 30, yy - 12);
-        ctx.lineTo(sgn * (44 - i * 2), yy + 2);
-        ctx.lineTo(sgn * 31, yy + 8);
+        ctx.moveTo(sgn * 28, yy - 11);
+        ctx.lineTo(sgn * (50 - i * 2), yy + 1);
+        ctx.lineTo(sgn * 28, yy + 8);
         ctx.closePath();
         ctx.fill();
       }
@@ -2076,15 +2270,22 @@ function drawCatSit(cat, b, pose, t, R, whiteAmt) {
 
 function drawCatLoaf(cat, b, t, R, whiteAmt) {
   const br = Math.sin(t * 1.6 + R.x * 0.01) * 1.6;
-  const tailW = 9 + 6 * Math.min(1.25, b.fluffy || 0);
+  const tailW = b.shag ? 20 : 9 + 6 * Math.min(1.25, b.fluffy || 0);
+  // 西伯利亚：团成一团时比身子大一圈的毛团
+  if (b.shag) {
+    ctx.fillStyle = b.base;
+    ctx.beginPath(); ctx.ellipse(4, -26, 53 + br * 0.5, 35 + br, 0, 0, TAU); ctx.fill();
+  }
   // 身体
   ctx.fillStyle = b.base;
   ctx.beginPath(); ctx.ellipse(4, -26, 46 + br * 0.5, 29 + br, 0, 0, TAU); ctx.fill();
   // 西伯利亚：团成一团时鼓出来的长毛
   if (b.shag) {
     ctx.fillStyle = b.base;
-    ctx.beginPath(); ctx.moveTo(42, -32); ctx.lineTo(60, -24); ctx.lineTo(44, -15); ctx.closePath(); ctx.fill();
-    ctx.beginPath(); ctx.moveTo(36, -17); ctx.lineTo(54, -9); ctx.lineTo(34, -4); ctx.closePath(); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(42, -32); ctx.lineTo(62, -25); ctx.lineTo(44, -15); ctx.closePath(); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(36, -17); ctx.lineTo(56, -9); ctx.lineTo(34, -4); ctx.closePath(); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(-10, -52); ctx.lineTo(3, -68); ctx.lineTo(14, -52); ctx.closePath(); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(16, -52); ctx.lineTo(31, -63); ctx.lineTo(40, -46); ctx.closePath(); ctx.fill();
   }
   // 虎斑背纹
   if (b.stripe) {
@@ -2111,6 +2312,13 @@ function drawCatLoaf(cat, b, t, R, whiteAmt) {
     ctx.strokeStyle = b.belly; ctx.lineWidth = tailW * 0.92;
     ctx.beginPath(); ctx.moveTo(-8, -1); ctx.lineTo(-20, 0); ctx.stroke();
   }
+  // 西伯利亚：绕到前面的尾巴上鼓出的毛尖
+  if (b.shag) {
+    ctx.fillStyle = b.base;
+    for (const fx of [32, 16, 0, -16]) {
+      ctx.beginPath(); ctx.moveTo(fx - 5, 3); ctx.lineTo(fx, 12); ctx.lineTo(fx + 5, 3); ctx.closePath(); ctx.fill();
+    }
+  }
   // 头枕在前爪上
   ctx.save();
   ctx.translate(-16, -36 + br * 0.4);
@@ -2130,42 +2338,52 @@ function drawLeg(x, col, b, far) {
 }
 function drawCatSide(cat, b, pose, t, R, whiteAmt) {
   const eating = pose === 'eat', littering = pose === 'litter';
-  const tailW = 9 + 6 * Math.min(1.25, b.fluffy || 0);
+  const tailW = b.shag ? 21 : 9 + 6 * Math.min(1.25, b.fluffy || 0);
   ctx.save();
   ctx.scale(R.dir || 1, 1);
   const sw = Math.sin(t * 9.5) * (eating || littering ? 0 : 7);
   // 尾巴
   const twag = Math.sin(t * 2.2) * 5;
   ctx.lineCap = 'round';
-  ctx.strokeStyle = b.base; ctx.lineWidth = tailW;
-  ctx.beginPath();
-  ctx.moveTo(-36, -44);
-  ctx.quadraticCurveTo(-58, -56, -54 - twag * 0.3, -84 + twag * 0.2);
-  ctx.stroke();
-  if (b.coat === 'tuxedo') {
-    ctx.strokeStyle = b.belly; ctx.lineWidth = tailW * 0.92;
-    ctx.beginPath(); ctx.moveTo(-55, -72); ctx.quadraticCurveTo(-55, -78, -54 - twag * 0.3, -84 + twag * 0.2); ctx.stroke();
-  } else if (b.stripe) {
-    ctx.strokeStyle = b.stripe; ctx.lineWidth = 4; ctx.setLineDash([3, 8]);
-    ctx.beginPath(); ctx.moveTo(-36, -44); ctx.quadraticCurveTo(-58, -56, -54 - twag * 0.3, -84 + twag * 0.2); ctx.stroke();
-    ctx.setLineDash([]);
+  if (b.shag) {
+    // 西伯利亚：大尾巴垂在身后，贴着地板拖着走
+    drawShagPlume(-34, -42, -62, -24, -76, 0, -102 - twag * 0.6, 2 + twag * 0.3, 21, b, twag);
+  } else {
+    ctx.strokeStyle = b.base; ctx.lineWidth = tailW;
+    ctx.beginPath();
+    ctx.moveTo(-36, -44);
+    ctx.quadraticCurveTo(-58, -56, -54 - twag * 0.3, -84 + twag * 0.2);
+    ctx.stroke();
+    if (b.coat === 'tuxedo') {
+      ctx.strokeStyle = b.belly; ctx.lineWidth = tailW * 0.92;
+      ctx.beginPath(); ctx.moveTo(-55, -72); ctx.quadraticCurveTo(-55, -78, -54 - twag * 0.3, -84 + twag * 0.2); ctx.stroke();
+    } else if (b.stripe) {
+      ctx.strokeStyle = b.stripe; ctx.lineWidth = 4; ctx.setLineDash([3, 8]);
+      ctx.beginPath(); ctx.moveTo(-36, -44); ctx.quadraticCurveTo(-58, -56, -54 - twag * 0.3, -84 + twag * 0.2); ctx.stroke();
+      ctx.setLineDash([]);
+    }
   }
   // 远侧腿
   drawLeg(-26 - sw, b.shade, b, true);
   drawLeg(26 + sw, b.shade, b, true);
+  // 西伯利亚：比身子宽一圈的蓬松轮廓
+  if (b.shag) {
+    ctx.fillStyle = b.base;
+    ctx.beginPath(); ctx.ellipse(0, -42, 50, 30, 0, 0, TAU); ctx.fill();
+  }
   // 身体
   ctx.fillStyle = b.base;
   ctx.beginPath(); ctx.ellipse(0, -42, 42, 23, 0, 0, TAU); ctx.fill();
   // 肚皮
   ctx.fillStyle = b.belly;
   ctx.beginPath(); ctx.ellipse(0, -30, b.coat === 'tuxedo' ? 34 : 27, b.coat === 'tuxedo' ? 13 : 9, 0, 0, TAU); ctx.fill();
-  // 西伯利亚：走路时垂下来的长毛
+  // 西伯利亚：走路时垂到腿边的长毛
   if (b.shag) {
     ctx.fillStyle = b.base;
-    for (const fx2 of [-28, -12, 4, 20]) {
+    for (const fx2 of [-32, -18, -4, 10, 24]) {
       ctx.beginPath();
       ctx.moveTo(fx2 - 7, -24);
-      ctx.lineTo(fx2, -9);
+      ctx.lineTo(fx2, -5);
       ctx.lineTo(fx2 + 7, -24);
       ctx.closePath();
       ctx.fill();
@@ -2452,12 +2670,21 @@ function drawStatusCard() {
   const b = BREED_BY_ID[c.breed];
   const T = traitOf(c);
   const nameFS = narrow ? 14.5 : 16, subFS = narrow ? 10.5 : 11.5;
-  text(fitText(c.name, w - 24 - 70, nameFS, 800), x + 12, y + (narrow ? 22 : 25), nameFS, INK, 'left', 800);
-  const subMax = w - 12 - textW(fitText(c.name, w - 24 - 70, nameFS, 800), nameFS, 800) - 12 - 10;
+  // 「档案」小按钮：打开这只猫的档案
+  const pw = narrow ? 40 : 46, ph = narrow ? 20 : 22;
+  const pxx = x + w - 10 - pw, pyy = y + (narrow ? 6 : 8);
+  ctx.fillStyle = '#FFF1DC';
+  rr(pxx, pyy, pw, ph, ph / 2); ctx.fill();
+  ctx.strokeStyle = 'rgba(210,160,100,0.55)'; ctx.lineWidth = 1.2; ctx.stroke();
+  text('档案', pxx + pw / 2, pyy + ph / 2 + (narrow ? 3.8 : 4.2), narrow ? 10.5 : 11.5, '#A8692A', 'center', 700);
+  addHit(pxx - 4, pyy - 2, pw + 8, ph + 4, () => openProfile(c.id));
+  const capW = w - 38 - pw;
+  text(fitText(c.name, capW - 70, nameFS, 800), x + 12, y + (narrow ? 22 : 25), nameFS, INK, 'left', 800);
+  const subMax = capW - textW(fitText(c.name, capW - 70, nameFS, 800), nameFS, 800) - 10;
   let subStr = c.name.length >= 5 ? T.trait : b.name + ' · ' + T.trait;
   if (textW(subStr, subFS, 500) > subMax) subStr = T.trait;
   if (textW(subStr, subFS, 500) > subMax) subStr = '';
-  if (subStr) text(subStr, x + w - 12, y + (narrow ? 21 : 24), subFS, SUB, 'right', 500);
+  if (subStr) text(subStr, x + w - 10 - pw - 8, y + (narrow ? 21 : 24), subFS, SUB, 'right', 500);
   const rows = [
     ['饱食', c.full, '#E8A04A'],
     ['心情', c.mood, '#6FB07A'],
@@ -2755,76 +2982,79 @@ function drawReportModal() {
   drawBtn('知道了', cx + cw / 2 - 80, cy + ch - 58, 160, 44, 'primary', () => closeModal(), true);
 }
 
-/* ---- 回忆簿弹窗：现在的猫 / 回忆簿 / 生活小记 / 大事记 ---- */
+/* ---- 回忆簿弹窗：现在的猫 / 回忆簿 / 日志（按天分组，分页） ---- */
+function memoryLogItems() { return save.log.slice().sort((a, b) => b.t - a.t); }
 function memoryLayout() {
   const narrow = isNarrow();
   const cw = Math.min(narrow ? VW - 16 : 740, VW - 16);
   const padX = narrow ? 14 : 32;
   const rw = cw - padX * 2;
   const headH = narrow ? 64 : 74;
-  const rows = [];
+  const footerH = 62;
+  const maxBody = VH - 16 - headH - footerH;
+  const endWord = m => (m.endType === 'passed' ? '在睡梦里老去' : '走失');
   const cats = homeCats();
   const mems = save.memories.slice(-3).reverse();
-  const lifes = save.log.filter(l => l.k === 'life').slice(-8).reverse();
-  const majors = save.log.filter(l => l.k !== 'life').slice(-4).reverse();
-  const endWord = m => (m.endType === 'passed' ? '在睡梦里老去' : '走失');
 
-  rows.push({ t: 'label', s: '现在的猫', h: 28 });
-  if (!cats.length) rows.push({ t: 'note', s: '家里现在没有猫。', color: INK, h: narrow ? 30 : 32 });
+  // 上半：现在的猫 + 回忆簿（给日志区至少留出「标题 + 一条」的高度）
+  const top = [];
+  let usedTop = 0;
+  const pushTop = (r, force) => {
+    if (force || usedTop + r.h <= maxBody - 150) { top.push(r); usedTop += r.h; }
+  };
+  pushTop({ t: 'label', s: '现在的猫', h: 28 }, true);
+  if (!cats.length) pushTop({ t: 'note', s: '家里现在没有猫。', color: INK, h: narrow ? 30 : 32 }, true);
   for (const c of cats) {
     if (narrow) {
       const lines = wrapLines('到家于 ' + fmtDate(c.bornAt) + ' · 现在 ' + fmtAge(state.now - c.bornAt), rw - 44, 11.5, 500);
-      rows.push({ t: 'cat', c, lines, h: 26 + lines.length * 16 + 6 });
-    } else rows.push({ t: 'cat', c, lines: [], h: 46 });
+      const h = 26 + lines.length * 16 + 6;
+      top.push({ t: 'cat', c, lines, h }); usedTop += h;
+    } else { top.push({ t: 'cat', c, lines: [], h: 46 }); usedTop += 46; }
   }
-  rows.push({ t: 'label', s: '回忆簿', h: 28 });
-  if (!mems.length) rows.push({ t: 'note', s: '还没有离别记录。希望这一天越晚越好。', color: SUB, h: narrow ? 30 : 32 });
+  pushTop({ t: 'label', s: '回忆簿', h: 28 }, true);
+  if (!mems.length) pushTop({ t: 'note', s: '还没有离别记录。希望这一天越晚越好。', color: SUB, h: narrow ? 30 : 32 }, true);
   for (const m of mems) {
     if (narrow) {
       const lines = wrapLines(endWord(m) + ' · 陪伴 ' + fmtLifespan(m.endedAt - m.bornAt) + ' · ' + fmtDate(m.endedAt), rw - 44, 11.5, 500);
-      rows.push({ t: 'mem', m, lines, h: 26 + lines.length * 16 + 6 });
-    } else rows.push({ t: 'mem', m, lines: [], h: 46 });
+      pushTop({ t: 'mem', m, lines, h: 26 + lines.length * 16 + 6 });
+    } else pushTop({ t: 'mem', m, lines: [], h: 46 });
   }
-  rows.push({ t: 'label', s: '生活小记', h: 28 });
-  if (!lifes.length) rows.push({ t: 'note', s: '还没有什么日常记录。多陪陪它们，小记会自己长出来。', color: SUB, h: narrow ? 28 : 32 });
-  for (const l of lifes) {
-    if (narrow) {
-      const lines = wrapLines(l.text, rw - 48, 13, 500);
-      rows.push({ t: 'log', l, lines, h: lines.length * 18 + 6 });
-    } else {
-      const lines = wrapLines(l.text, rw - 68, 13.5, 500);
-      rows.push({ t: 'log', l, lines, h: Math.max(26, lines.length * 19 + 7) });
+
+  // 下半：日志（生活日常 + 大事，按时间倒序，按天分组，分页）
+  const items = memoryLogItems();
+  const idx = items.length ? clamp(state.memPage | 0, 0, items.length - 1) : 0;
+  const labelH = 28, dayH = narrow ? 22 : 24;
+  const timeW = narrow ? 42 : 62;
+  const fs = narrow ? 13 : 13.5, lh = narrow ? 18 : 19;
+  const logs = [];
+  let usedLog = labelH;
+  let lastDay = '', shown = 0;
+  if (!items.length) {
+    logs.push({ t: 'note', s: '还没有什么记录。多陪陪它们，这里会自己长出来。', h: narrow ? 28 : 32 });
+    usedLog += narrow ? 28 : 32;
+  } else {
+    for (let i = idx; i < items.length && shown < 12; i++) {
+      const l = items[i];
+      const day = fmtDate(l.t);
+      const lines = wrapLines(l.text, rw - timeW - 4, fs, l.k === 'life' ? 500 : 700);
+      const rowH = lines.length * lh + (narrow ? 5 : 6);
+      const need = rowH + (day !== lastDay ? dayH : 0);
+      if (shown > 0 && usedTop + usedLog + need > maxBody) break;
+      if (day !== lastDay) { logs.push({ t: 'day', s: day, h: dayH }); lastDay = day; usedLog += dayH; }
+      logs.push({ t: 'entry', l, lines, h: rowH, major: l.k !== 'life' });
+      usedLog += rowH;
+      shown++;
     }
   }
-  rows.push({ t: 'label', s: '大事记', h: 28 });
-  if (!majors.length) rows.push({ t: 'note', s: '还没有发生什么大事。', color: SUB, h: narrow ? 28 : 32 });
-  for (const l of majors) {
-    if (narrow) {
-      const lines = wrapLines(l.text, rw - 48, 13, 500);
-      rows.push({ t: 'log', l, lines, h: lines.length * 18 + 6 });
-    } else {
-      const lines = wrapLines(l.text, rw - 68, 13.5, 500);
-      rows.push({ t: 'log', l, lines, h: Math.max(26, lines.length * 19 + 7) });
-    }
-  }
-  // 按屏幕高度截取能放下的条目
-  const footerH = 62;
-  const maxBody = VH - 16 - headH - footerH;
-  const vis = [];
-  let used = 0, cut = 0;
-  for (const r of rows) {
-    if (used + r.h <= maxBody) { vis.push(r); used += r.h; }
-    else if (r.t !== 'label' && r.t !== 'note') cut++;
-  }
-  while (vis.length && vis[vis.length - 1].t === 'label') vis.pop();
-  const msg = cut > 0 ? '屏幕放不下，还有 ' + cut + ' 条更早的记录' + (narrow ? '，在电脑上打开能看到。' : '。') : '';
-  let ch = headH + used + (msg ? 22 : 0) + footerH;
-  ch = clamp(ch, 200, VH - 16);
-  return { narrow, cw, ch, padX, rw, headH, vis, msg };
+  const hasOlder = items.length > 0 && idx + shown < items.length;
+  const hasNewer = state.memPrev.length > 0;
+  let ch = headH + usedTop + usedLog + footerH;
+  ch = clamp(ch, 220, VH - 16);
+  return { narrow, cw, ch, padX, rw, headH, top, logs, items, idx, shown, hasOlder, hasNewer };
 }
 function drawMemoryModal() {
   const L = memoryLayout();
-  const { narrow, cw, ch, padX, rw, vis, headH, msg } = L;
+  const { narrow, cw, ch, padX, rw, headH, top, logs, items, idx, shown, hasOlder, hasNewer } = L;
   const { cx, cy } = modalBox(cw, ch);
   const px = cx + padX;
   text('回忆簿', px, cy + (narrow ? 37 : 42), narrow ? 20 : 23, INK, 'left', 800);
@@ -2834,7 +3064,7 @@ function drawMemoryModal() {
     ctx.strokeStyle = 'rgba(150,120,90,0.14)'; ctx.lineWidth = 1;
     ctx.beginPath(); ctx.moveTo(px, yy); ctx.lineTo(px + rw, yy); ctx.stroke();
   };
-  for (const r of vis) {
+  for (const r of top) {
     if (r.t === 'label') { text(r.s, px, y + (narrow ? 20 : 19), 12.5, SUB, 'left', 700); y += r.h; continue; }
     if (r.t === 'note') { text(r.s, px + 6, y + (narrow ? 19 : 21), narrow ? 12.5 : 13.5, r.color, 'left', 500); y += r.h; continue; }
     if (r.t === 'cat') {
@@ -2842,16 +3072,21 @@ function drawMemoryModal() {
       if (narrow) {
         ctx.save(); ctx.translate(px + 18, y + 20); drawHead(b, 13, 'open', state.time, false, whiteAmtOf(state.now - c.bornAt)); ctx.restore();
         text(c.name, px + 40, y + 22, 14.5, INK, 'left', 800);
-        text(b.name, px + 40 + ctx.measureText(c.name).width + 10, y + 22, 11.5, SUB, 'left', 500);
+        const nw = ctx.measureText(c.name).width;
+        text(fitText(b.name, rw - 40 - nw - 10 - 46, 11.5, 500), px + 40 + nw + 10, y + 22, 11.5, SUB, 'left', 500);
+        text('档案 ›', px + rw, y + 22, 11, '#B07B45', 'right', 600);
         r.lines.forEach((s, i) => text(s, px + 40, y + 40 + i * 16, 11.5, SUB, 'left', 500));
         div(y + r.h - 2);
       } else {
         ctx.save(); ctx.translate(px + 20, y + 23); drawHead(b, 15, 'open', state.time, false, whiteAmtOf(state.now - c.bornAt)); ctx.restore();
         text(c.name, px + 46, y + 28, 15, INK, 'left', 800);
-        text(b.name, px + 46 + ctx.measureText(c.name).width + 22, y + 28, 11.5, SUB, 'left', 500);
-        text('到家于 ' + fmtDate(c.bornAt) + ' · 现在 ' + fmtAge(state.now - c.bornAt), px + rw, y + 28, 12, SUB, 'right', 500);
+        const nw = ctx.measureText(c.name).width;
+        text(fitText(b.name, rw - 46 - nw - 22 - 210, 11.5, 500), px + 46 + nw + 22, y + 28, 11.5, SUB, 'left', 500);
+        text('到家于 ' + fmtDate(c.bornAt) + ' · 现在 ' + fmtAge(state.now - c.bornAt), px + rw - 50, y + 28, 12, SUB, 'right', 500);
+        text('档案 ›', px + rw, y + 28, 11.5, '#B07B45', 'right', 600);
         div(y + r.h - 2);
       }
+      addHit(px, y, rw, r.h, () => openProfile(c.id, 'memory'));
       y += r.h; continue;
     }
     if (r.t === 'mem') {
@@ -2871,22 +3106,186 @@ function drawMemoryModal() {
       }
       y += r.h; continue;
     }
-    if (r.t === 'log') {
-      const l = r.l;
-      if (narrow) {
-        text(fmtMD(l.t), px + 2, y + 14, 11, SUB, 'left', 600);
-        r.lines.forEach((s, i) => text(s, px + 46, y + 14 + i * 18, 13, INK, 'left', 500));
-      } else {
-        text(fmtMD(l.t), px + 8, y + 17, 12.5, SUB, 'left', 600);
-        r.lines.forEach((s, i) => text(s, px + 66, y + 17 + i * 19, 13.5, INK, 'left', 500));
-      }
+  }
+  // ---- 日志 ----
+  text('日志', px, y + (narrow ? 20 : 19), 12.5, SUB, 'left', 700);
+  text(items.length ? '共 ' + items.length + ' 条 · 第 ' + (idx + 1) + '–' + (idx + shown) + ' 条' : '共 0 条', px + rw, y + (narrow ? 20 : 19), narrow ? 10.5 : 11.5, SUB, 'right', 500);
+  y += 28;
+  const timeW = narrow ? 42 : 62;
+  for (const r of logs) {
+    if (r.t === 'note') { text(r.s, px + 6, y + (narrow ? 19 : 21), narrow ? 12.5 : 13.5, SUB, 'left', 500); y += r.h; continue; }
+    if (r.t === 'day') {
+      const th = narrow ? 18 : 20;
+      ctx.fillStyle = 'rgba(170,140,105,0.14)';
+      rr(px - 2, y + (r.h - th) / 2 - 1, narrow ? 82 : 88, th, th / 2); ctx.fill();
+      text(r.s, px + 8, y + r.h / 2 + (narrow ? 4 : 4.5), narrow ? 11 : 11.5, '#8A6A45', 'left', 700);
+      y += r.h; continue;
+    }
+    const l = r.l, col = r.major ? '#A9612E' : INK, wt = r.major ? 700 : 500;
+    if (narrow) {
+      text(fmtHM(l.t), px + 2, y + 15, 11.5, r.major ? '#B0703F' : SUB, 'left', 600);
+      r.lines.forEach((s, i) => text(s, px + timeW + 4, y + 15 + i * 18, 13, col, 'left', wt));
+      y += r.h;
+    } else {
+      text(fmtHM(l.t), px + 4, y + 17, 12, r.major ? '#B0703F' : SUB, 'left', 600);
+      r.lines.forEach((s, i) => text(s, px + timeW + 6, y + 17 + i * 19, 13.5, col, 'left', wt));
       y += r.h;
     }
   }
-  if (msg) text(msg, cx + cw / 2, y + 14, narrow ? 11 : 11.5, SUB, 'center', 500);
-  drawBtn('关闭', cx + cw / 2 - 70, cy + ch - 54, 140, 40, 'plain', () => closeModal(), true);
+  // ---- 底部：更早 / 关闭 / 更新 ----
+  const by = cy + ch - 54;
+  const pager = (x, w, label, on, fn) => {
+    ctx.save();
+    ctx.globalAlpha = on ? 1 : 0.35;
+    drawBtn(label, x, by, w, 40, 'plain', on ? fn : null, true);
+    ctx.restore();
+  };
+  const goOlder = () => { state.memPrev.push(idx); state.memPage = idx + shown; sfxUi(); };
+  const goNewer = () => { state.memPage = state.memPrev.pop() || 0; sfxUi(); };
+  if (narrow) {
+    const pw = Math.min(96, Math.floor((rw - 8) / 3));
+    pager(px, pw, '‹ 更早', hasOlder, goOlder);
+    pager(cx + cw / 2 - pw / 2, pw, '关闭', true, () => closeModal());
+    pager(px + rw - pw, pw, '更新 ›', hasNewer, goNewer);
+  } else {
+    pager(cx + cw / 2 - 70 - 12 - 120, 120, '‹ 更早', hasOlder, goOlder);
+    pager(cx + cw / 2 - 70, 140, '关闭', true, () => closeModal());
+    pager(cx + cw / 2 + 70 + 12, 120, '更新 ›', hasNewer, goNewer);
+  }
 }
-function openMemory() { state.modal = 'memory'; sfxUi(); }
+function openMemory() { state.modal = 'memory'; state.memPage = 0; state.memPrev = []; sfxUi(); }
+/* ---- 猫咪档案弹窗 ---- */
+function openProfile(id, back) {
+  state.profileId = id;
+  state.profileBack = back || '';
+  state.modal = 'profile';
+  sfxUi();
+}
+function drawProfileModal() {
+  const narrow = isNarrow();
+  const cats = homeCats();
+  const c = cats.find(x => x.id === state.profileId) || cats[0] || null;
+  if (!c) return;
+  const cw = Math.min(narrow ? VW - 16 : 600, VW - 16);
+  const padX = narrow ? 16 : 30;
+  const rw = cw - padX * 2;
+  const now = state.now;
+  const age = Math.max(0, now - c.bornAt);
+  const L = (typeof c.lifespanMs === 'number' && c.lifespanMs > 0) ? c.lifespanMs : LIFE_MAX_Y * 365.25 * DAY;
+  const st = stageOf(age, c.lifespanMs);
+  const si = STAGES.indexOf(st);
+  const b1 = STAGES[0].maxDays * DAY, b2 = STAGES[1].maxDays * DAY;
+  const b3 = Math.max(b2 + DAY, L - ELDER_YEARS * 365.25 * DAY);
+  const b4 = Math.max(b3 + DAY, L);
+  const segProg = si === 0 ? clamp(age / b1, 0, 1)
+    : si === 1 ? clamp((age - b1) / (b2 - b1), 0, 1)
+    : si === 2 ? clamp((age - b2) / (b3 - b2), 0, 1)
+    : clamp((age - b3) / (b4 - b3), 0, 1);
+  const T = traitOf(c), b = BREED_BY_ID[c.breed];
+  const fs = narrow ? 12 : 12.5, lh = narrow ? 17 : 18;
+  const traitLines = wrapLines('性格：' + T.trait + '，' + (TRAIT_DESC[T.trait] || ''), rw, fs, 500);
+  const stageLines = wrapLines(st.name + '：' + (st.desc || ''), rw, fs, 500);
+  const mentions = save.log.filter(l => l.text.indexOf(c.name) >= 0).length;
+  const infoLines = wrapLines('到家：' + fmtDate(c.bornAt) + ' · 已陪伴 ' + Math.floor(age / DAY) + ' 天 · 日志里提到它 ' + mentions + ' 次', rw, fs, 500);
+  const career = save.log.filter(l => l.k !== 'life' && l.text.indexOf(c.name) >= 0).slice(-3).reverse();
+  const evLines = career.map(l => wrapLines(fmtDate(l.t) + '  ' + l.text, rw - 4, fs, 500));
+  const headH = 68, traitH = traitLines.length * lh + 6, labelH = 28;
+  const stageInfoH = 24, barH = narrow ? 14 : 16, barLblH = 20;
+  const stageDescH = stageLines.length * lh + 4;
+  const barsH = 3 * 21 + 4;
+  const infoH = infoLines.length * lh + 2;
+  const evH = evLines.length ? evLines.reduce((a, ls) => a + ls.length * lh + 4, 0) + 2 : (lh + 2);
+  const footH = 62;
+  let ch = 14 + headH + traitH + labelH + stageInfoH + barH + 6 + barLblH + stageDescH + labelH + barsH + labelH + infoH + evH + 12 + footH;
+  ch = clamp(ch, 260, VH - 16);
+  const { cx, cy } = modalBox(cw, ch);
+  const px = cx + padX;
+  let y = cy + 14;
+  // 头像 + 名字 + 花色 + 阶段徽标
+  ctx.save(); ctx.translate(px + 36, y + 38);
+  drawHead(b, narrow ? 24 : 28, 'open', state.time, false, whiteAmtOf(age));
+  ctx.restore();
+  text(c.name, px + 70, y + 34, narrow ? 19 : 22, INK, 'left', 800);
+  text(b.name, px + 70, y + (narrow ? 54 : 56), narrow ? 12 : 12.5, SUB, 'left', 500);
+  const bw2 = textW(st.name, narrow ? 11.5 : 12, 700) + 24;
+  ctx.fillStyle = st.id === 'elder' ? '#F3E3D2' : '#FFF1DC';
+  rr(px + rw - bw2, y + 12, bw2, 24, 12); ctx.fill();
+  ctx.strokeStyle = 'rgba(210,160,100,0.5)'; ctx.lineWidth = 1.2; ctx.stroke();
+  text(st.name, px + rw - bw2 / 2, y + 28.5, narrow ? 11.5 : 12, '#A8692A', 'center', 700);
+  y += headH;
+  traitLines.forEach((s, i) => text(s, px, y + 13 + i * lh, fs, SUB, 'left', 500));
+  y += traitH;
+  // ---- 成长阶段：幼猫 → 未成年猫 → 成年猫 → 老年猫 ----
+  text('成长阶段', px, y + 19, 12.5, SUB, 'left', 700);
+  y += labelH;
+  text('现在：' + st.name + ' · ' + fmtAge(age), px, y + 16, narrow ? 14 : 15, INK, 'left', 800);
+  y += stageInfoH;
+  const segGap = 5, segW = (rw - segGap * 3) / 4;
+  for (let i = 0; i < 4; i++) {
+    const sx = px + i * (segW + segGap);
+    ctx.fillStyle = 'rgba(120,95,70,0.14)';
+    rr(sx, y, segW, barH, barH / 2); ctx.fill();
+    const fw = i < si ? segW : i === si ? segW * segProg : 0;
+    if (fw > 1) { ctx.fillStyle = i === si ? '#F2A64B' : '#E8C48E'; rr(sx, y, Math.max(barH, fw), barH, barH / 2); ctx.fill(); }
+  }
+  y += barH + 6;
+  for (let i = 0; i < 4; i++) {
+    const sx = px + i * (segW + segGap) + segW / 2;
+    text(STAGES[i].name, sx, y + 13, narrow ? 11 : 11.5, i === si ? INK : (i < si ? SUB : '#B9AB9A'), 'center', i === si ? 800 : 500);
+  }
+  y += barLblH;
+  stageLines.forEach((s, i) => text(s, px, y + 12 + i * lh, fs, SUB, 'left', 500));
+  y += stageDescH;
+  // ---- 状态 ----
+  text('状态', px, y + 19, 12.5, SUB, 'left', 700);
+  y += labelH;
+  const rows = [['饱食', c.full, '#E8A04A'], ['心情', c.mood, '#6FB07A'], ['好感', c.bond, '#E07A93']];
+  rows.forEach((r2, i) => {
+    const ry = y + i * 21;
+    text(r2[0], px, ry + 12, 12, SUB, 'left', 600);
+    const bx = px + 40, bwt = rw - 40 - 78, bh2 = 9;
+    ctx.fillStyle = 'rgba(120,95,70,0.14)';
+    rr(bx, ry + 2, bwt, bh2, 4.5); ctx.fill();
+    const fw = Math.max(0, bwt * clamp(r2[1] / 100, 0, 1));
+    if (fw > 1) { ctx.fillStyle = r2[2]; rr(bx, ry + 2, fw, bh2, 4.5); ctx.fill(); }
+    text(i === 2 ? Math.floor(r2[1]) + ' ' + affLevel(r2[1]) : String(Math.round(r2[1])), px + rw, ry + 12, 12, INK, 'right', 700);
+  });
+  y += barsH;
+  // ---- 记录 ----
+  text('记录', px, y + 19, 12.5, SUB, 'left', 700);
+  y += labelH;
+  infoLines.forEach((s, i) => text(s, px, y + 13 + i * lh, fs, SUB, 'left', 500));
+  y += infoH;
+  if (evLines.length) {
+    evLines.forEach(ls => {
+      ls.forEach((s, i) => text(s, px + 2, y + 13 + i * lh, fs, '#8A5F33', 'left', 500));
+      y += ls.length * lh + 4;
+    });
+  } else {
+    text('还没有什么大事记。', px + 2, y + 13, fs, SUB, 'left', 500);
+  }
+  // ---- 底部 ----
+  const by = cy + ch - 54;
+  const closeFn = () => { if (state.profileBack === 'memory') { state.modal = 'memory'; sfxUi(); } else closeModal(); };
+  const cycle = (d) => () => { const i = cats.findIndex(x => x.id === c.id); state.profileId = cats[(i + d + cats.length) % cats.length].id; sfxUi(); };
+  const pager = (x, w2, label, on, fn) => {
+    ctx.save();
+    ctx.globalAlpha = on ? 1 : 0.35;
+    drawBtn(label, x, by, w2, 40, 'plain', on ? fn : null, true);
+    ctx.restore();
+  };
+  const multi = cats.length > 1;
+  if (narrow) {
+    const pw = Math.min(96, Math.floor((rw - 8) / 3));
+    pager(px, pw, '‹ 换一只', multi, cycle(-1));
+    pager(cx + cw / 2 - pw / 2, pw, '关闭', true, closeFn);
+    pager(px + rw - pw, pw, '下一只 ›', multi, cycle(1));
+  } else {
+    pager(cx + cw / 2 - 70 - 12 - 120, 120, '‹ 换一只', multi, cycle(-1));
+    pager(cx + cw / 2 - 70, 140, '关闭', true, closeFn);
+    pager(cx + cw / 2 + 70 + 12, 120, '下一只 ›', multi, cycle(1));
+  }
+}
 
 /* ---- 备份弹窗 ---- */
 function drawBackupModal() {
@@ -2898,8 +3297,17 @@ function drawBackupModal() {
     ['存档只保存在这个浏览器里。换浏览器、清理浏览器数据，或者把 HTML 文件挪了位置，都可能让猫找不到家。', INK, 500],
     ['定期导出一份备份文件收好，是最稳妥的办法。', INK, 500],
     ['换到手机或别的设备：先在那边用浏览器打开这个游戏，再用「导入备份」恢复。', '#8A6A3E', 600],
-    ['备份文件里包含：所有猫的年龄、状态、回忆簿和大事记。', SUB, 500],
+    ['备份文件里包含：所有猫的年龄、状态、回忆簿、日志和大事记。', SUB, 500],
   ];
+  const logN = save.log.length;
+  if (logN >= LOG_WARN) {
+    paras.push([(logN >= LOG_CAP
+      ? '回忆簿日志已满 ' + LOG_CAP + ' 条，最早的记录会被清理。请尽快导出备份收好。'
+      : '回忆簿日志已有 ' + logN + ' / ' + LOG_CAP + ' 条，快满了，建议现在导出备份。'), '#B05A4C', 600]);
+    if (save.logTrimmed) paras.push(['最早的一部分日志已经因为超出上限被清理过，旧备份里可能还留着。', '#B05A4C', 500]);
+  } else {
+    paras.push(['回忆簿日志：' + logN + ' / ' + LOG_CAP + ' 条（每天至少 2 条、最多 5 条，快满时会提醒备份）。', SUB, 500]);
+  }
   const blocks = paras.map(p => ({ lines: wrapLines(p[0], tw, fs, p[2]), color: p[1], weight: p[2] }));
   let bodyH = 0;
   blocks.forEach((b, i) => { bodyH += b.lines.length * lh + (i === blocks.length - 1 ? 0 : 5); });
@@ -2974,6 +3382,7 @@ function confirmImport() {
   if (gap > 0) decaySave(save, gap);
   const ev = applyTime(save, state.now, true);
   obsDayCheck(state.now);
+  state.lifeNext = state.now + rand(18, 45) * MIN;
   initRuntime();
   checkStages(state.now, true);
   if (!save.started) { openAdopt(true); toast('已恢复备份'); }
@@ -3098,6 +3507,7 @@ function render() {
   else if (state.modal === 'memory') drawMemoryModal();
   else if (state.modal === 'backup') drawBackupModal();
   else if (state.modal === 'importConfirm') drawImportConfirmModal();
+  else if (state.modal === 'profile') drawProfileModal();
   syncNameInput();
   // 光标
   let cur = 'default';
@@ -3125,6 +3535,14 @@ function tick(dt) {
     checkStages(now, false);
     if (now - state.lastWrestle > 30000 && Math.random() < 0.25) startWrestle(now);
     if (Math.random() < 0.15) startZoom(now);
+    // 页面开着的时候：隔一阵自己添一条日常，直到当天 5 条上限
+    if (now >= (state.lifeNext || 0)) {
+      state.lifeNext = now + rand(20, 55) * MIN;
+      if (lifeCountOn(fmtDate(now)) < LIFE_MAX) {
+        const text = makeLifeLine(now);
+        if (text) { addLog(save, now, text, 'life'); saveDirty = true; }
+      }
+    }
   }
   if (!state.modal && state.pendingReports.length) showReport(state.pendingReports.shift());
   // 打闹计时结束
@@ -3169,6 +3587,7 @@ function boot() {
   if (gap > 0) decaySave(save, gap);
   const ev = applyTime(save, state.now, true);
   obsDayCheck(state.now);
+  state.lifeNext = state.now + rand(18, 45) * MIN;
   initRuntime();
   checkStages(state.now, true);
   if (!save.started) {
