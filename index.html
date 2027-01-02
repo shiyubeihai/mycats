@@ -245,6 +245,7 @@ function defaultSave(now) {
     logTrimmed: false,                            // 日志超出上限被清理过
     music: true,                                  // 背景音乐开关
     rug: 1,                                       // 地毯样式（RUG_STYLES 下标）
+    plants: { camellia: { water: 70 } },          // 窗边茶花（红白复色）：水分 0–100，≥60 开花、<30 蔫
     obs: freshObs(fmtDate(now)),
   };
 }
@@ -262,6 +263,7 @@ function normalizeSave(o, now) {
   s.muted = !!o.muted;
   s.music = o.music !== false;
   s.rug = Math.round(num(o.rug, 0, RUG_STYLES.length - 1, 1));
+  s.plants = { camellia: { water: num(o.plants && o.plants.camellia && typeof o.plants.camellia === 'object' ? o.plants.camellia.water : undefined, 0, 100, 70) } };
   s.curtains = { lace: !!(o.curtains && o.curtains.lace), velvet: !!(o.curtains && o.curtains.velvet) };
   s.nextId = Math.max(1, Math.round(num(o.nextId, 1, 1e9, 1)));
   s.selected = typeof o.selected === 'string' ? o.selected : null;
@@ -509,7 +511,7 @@ function toggleMute() {
   persist(true);
 }
 
-const APP_VER = '1.0.11';   // 与 mycats/sw.js 的 VERSION 保持一致
+const APP_VER = '1.0.12';   // 与 mycats/sw.js 的 VERSION 保持一致
 const BGM_SONGS = [
   // 茉莉花：45.0 秒（一页钢琴谱的右手旋律，两遍），白天播
   { name: '茉莉花', ms: 134, night: false, notes:
@@ -1039,6 +1041,7 @@ function decaySave(sv, ms) {
     c.mood = Math.max(15, c.mood - moodRate * days);
   }
   if (homeCount > 0) sv.litter = Math.min(100, sv.litter + 9 * days * homeCount);
+  if (sv.plants && sv.plants.camellia) sv.plants.camellia.water = Math.max(0, sv.plants.camellia.water - 28 * days);
   saveDirty = true;
 }
 
@@ -1180,6 +1183,7 @@ function roomGeom() {
     bowl: { x: VW * 0.60, y: floorY + 132 * rk },
     litter: { x: VW * 0.86, y: floorY + 122 * rk },
     rug: { x: VW * 0.42, y: floorY + 188 * rk, rx: Math.min(320, VW * (VW < 720 ? 0.33 : 0.21)), ry: 58 * rk },
+    pot: { x: VW * (VW < 720 ? 0.55 : 0.49), y: floorY + 32 * rk },   // 窗边茶花盆（底心）
     tree: { x: VW * (VW < 720 ? 0.40 : 0.355), baseY: treeBaseY, yMid: treeBaseY - treeMidOff, yTop: treeBaseY - treeTopOff },
     sun: { x0: VW * 0.52, x1: VW * 0.86, y0: floorY + 70 * rk, y1: floorY + 262 * rk },
   };
@@ -1191,7 +1195,7 @@ function createRuntime(cat) {
     dir: 1, pose: 'sit', poseT: 0, poseDur: 0, thenPose: null, tx: 0, ty: 0,
     thinkIn: rand(1.5, 4), blinkIn: rand(1.5, 5), blinkT: 0,
     playCd: 0, ballCd: 0, petCd: 0, affDay: '', affGain: 0, zzzT: rand(0.4, 1.2),
-    treeCd: 0, onTree: false, bed: null, bedWant: null, bedCd: 0, meowCd: 0, zoomUntil: 0, zoomY: 0, watch: 0, beg: 0,
+    treeCd: 0, onTree: false, bed: null, bedWant: null, bedCd: 0, meowCd: 0, potCd: 0, zoomUntil: 0, zoomY: 0, watch: 0, beg: 0,
   };
   nudgeApart(cat, rt[cat.id]);
 }
@@ -1297,6 +1301,16 @@ function chooseNext(c, R, now) {
     startWalk(R, G.litter.x + rand(-8, 8) * rk, G.litter.y + 4 * rk, 'litter');
     return;
   }
+  // 茶花开了：偶尔走去闻一闻
+  if (R.pose !== 'sleep' && camelliaStage() === 'bloom' && now >= (R.potCd || 0) && Math.random() < 0.3) {
+    const pk = Math.max(0.62, rk);
+    const side = Math.random() < 0.5 ? -1 : 1;
+    const tx = clamp(G.pot.x + side * rand(34, 46) * pk, VW * 0.12, VW * 0.88);
+    const ty = clamp(G.pot.y + rand(12, 22) * pk, bd.top, bd.bottom);
+    R.potCd = now + rand(7, 16) * MIN;
+    startWalk(R, tx, ty, 'pot');
+    return;
+  }
   // 爬猫爬架
   if (R.pose !== 'sleep' && now >= (R.treeCd || 0) && Math.random() < 0.16) {
     const fromLeft = R.x <= G.tree.x;
@@ -1400,6 +1414,21 @@ function onReach(c, R, G) {
       }
       saveDirty = true;
     } else { R.pose = 'sit'; R.poseT = 0; R.thinkIn = rand(1.5, 4); }
+  } else if (then === 'pot') {
+    R.dir = G.pot.x >= R.x ? 1 : -1;
+    R.potCd = state.now + rand(7, 16) * MIN;
+    if (camelliaStage() === 'bloom') {
+      R.pose = 'sniff'; R.poseT = 0; R.poseDur = rand(2.4, 3.6);
+      spawnPetals(G, Math.random() < 0.5 ? 2 : 1);
+      if (onceToday('pot|' + c.id)) {
+        const lines = [
+          c.name + ' 在茶花盆前闻了半天，打了个小喷嚏。',
+          c.name + ' 用脸颊蹭了蹭茶花盆，落了两片花瓣。',
+          c.name + ' 踮脚去够茶花，够不着，只好坐下看。',
+        ];
+        lifeLog(lines[Math.floor(Math.random() * lines.length)]);
+      }
+    } else { R.pose = 'sit'; R.poseT = 0; R.thinkIn = rand(2, 4); }
   } else {
     R.pose = 'sit'; R.poseT = 0; R.thinkIn = rand(2.2, 6);
   }
@@ -1468,7 +1497,7 @@ function updateCats(dt) {
         saveDirty = true;
         R.pose = 'sit'; R.poseT = 0; R.thinkIn = rand(2, 5);
       }
-    } else if (p === 'sploot' || p === 'roll' || p === 'chase') {
+    } else if (p === 'sploot' || p === 'roll' || p === 'chase' || p === 'sniff') {
       R.poseT += dt;
       if (R.poseT >= R.poseDur) { R.pose = 'sit'; R.poseT = 0; R.thinkIn = rand(1.6, 4); }
     } else if (p === 'pet') {
@@ -2341,6 +2370,127 @@ function drawRug(G, P) {
   }
   addHit(R.x - R.rx, R.y - R.ry, R.rx * 2, R.ry * 2.2, cycleRug, false, 'rug');
 }
+/* ---- 窗边茶花（红白复色）：点花盆浇水，花开后猫偶尔会去闻 ---- */
+function camelliaStage() {
+  const w = (save.plants && save.plants.camellia) ? save.plants.camellia.water : 70;
+  return w >= 60 ? 'bloom' : w >= 30 ? 'green' : 'wilt';
+}
+function camelliaBloom(cx, cy, r, rot) {
+  // 外层 6 瓣：奶白花瓣、红晕瓣尖
+  for (let i = 0; i < 6; i++) {
+    const a = rot + i * TAU / 6;
+    ctx.save(); ctx.translate(cx, cy); ctx.rotate(a);
+    ctx.fillStyle = '#FCF6F0';
+    ctx.beginPath(); ctx.ellipse(r * 0.52, 0, r * 0.5, r * 0.42, 0, 0, TAU); ctx.fill();
+    ctx.fillStyle = 'rgba(214,62,90,0.85)';
+    ctx.beginPath(); ctx.ellipse(r * 0.8, 0, r * 0.2, r * 0.24, 0, 0, TAU); ctx.fill();
+    ctx.strokeStyle = 'rgba(214,62,90,0.5)'; ctx.lineWidth = Math.max(1, r * 0.09); ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(r * 0.34, -r * 0.12); ctx.lineTo(r * 0.6, -r * 0.04); ctx.stroke();
+    ctx.restore();
+  }
+  // 内层 4 瓣
+  for (let i = 0; i < 4; i++) {
+    const a = rot + 0.5 + i * TAU / 4;
+    ctx.save(); ctx.translate(cx, cy); ctx.rotate(a);
+    ctx.fillStyle = '#FFF8F2';
+    ctx.beginPath(); ctx.ellipse(r * 0.28, 0, r * 0.3, r * 0.26, 0, 0, TAU); ctx.fill();
+    ctx.fillStyle = 'rgba(226,84,108,0.75)';
+    ctx.beginPath(); ctx.ellipse(r * 0.44, 0, r * 0.11, r * 0.13, 0, 0, TAU); ctx.fill();
+    ctx.restore();
+  }
+  // 花心
+  ctx.fillStyle = '#F4D06A'; ctx.beginPath(); ctx.arc(cx, cy, r * 0.2, 0, TAU); ctx.fill();
+  ctx.fillStyle = '#E2A93E';
+  for (let i = 0; i < 5; i++) { const a = i * TAU / 5 + rot; ctx.beginPath(); ctx.arc(cx + Math.cos(a) * r * 0.11, cy + Math.sin(a) * r * 0.11, r * 0.05, 0, TAU); ctx.fill(); }
+}
+function drawCamellia(G) {
+  const P = G.pot, k = Math.max(0.62, roomK());
+  const st = camelliaStage();
+  const t = state.time;
+  const sway = Math.sin(t * 1.3 + P.x * 0.01) * 1.3 * k;
+  ctx.save();
+  ctx.translate(P.x, P.y);
+  // 落影
+  ctx.fillStyle = 'rgba(70,50,30,0.14)';
+  ctx.beginPath(); ctx.ellipse(0, 2 * k, 30 * k, 6.5 * k, 0, 0, TAU); ctx.fill();
+  // 花盆（陶土色）
+  ctx.fillStyle = '#C9805C';
+  ctx.beginPath();
+  ctx.moveTo(-24 * k, -28 * k); ctx.lineTo(24 * k, -28 * k); ctx.lineTo(17 * k, 0);
+  ctx.quadraticCurveTo(0, 3 * k, -17 * k, 0); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#D8926D';
+  rr(-27 * k, -34 * k, 54 * k, 9 * k, 4 * k); ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,0.18)';
+  rr(-18 * k, -25 * k, 6 * k, 20 * k, 3 * k); ctx.fill();
+  // 土
+  ctx.fillStyle = '#7A5A44';
+  ctx.beginPath(); ctx.ellipse(0, -33 * k, 21 * k, 3.6 * k, 0, 0, TAU); ctx.fill();
+  // 枝干
+  const h = st === 'wilt' ? 0.86 : 1;
+  const topY = -34 * k - 30 * k * h;
+  ctx.strokeStyle = '#7E5B44'; ctx.lineWidth = 3.2 * k; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(0, -33 * k); ctx.quadraticCurveTo(sway * 0.4, -46 * k * h, sway, topY); ctx.stroke();
+  ctx.lineWidth = 2 * k;
+  ctx.beginPath(); ctx.moveTo(sway * 0.5, -48 * k * h); ctx.lineTo(sway + 12 * k, -54 * k * h); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(sway * 0.5, -46 * k * h); ctx.lineTo(sway - 13 * k, -50 * k * h); ctx.stroke();
+  // 叶丛（三团 + 底部过渡）
+  const lc1 = st === 'wilt' ? '#8A8A55' : '#3E7B52';
+  const lc2 = st === 'wilt' ? '#9C9A62' : '#4E8F60';
+  const lc3 = st === 'wilt' ? '#7C7B4B' : '#356E48';
+  const sag = st === 'wilt' ? 7 * k : 0;
+  const cl = (dx, dy, rx, ry, col) => { ctx.fillStyle = col; ctx.beginPath(); ctx.ellipse(dx + sway, dy, rx, ry, 0, 0, TAU); ctx.fill(); };
+  cl(-16 * k, -58 * k * h + sag, 16 * k, 12 * k, lc1);
+  cl(15 * k, -60 * k * h + sag, 16 * k, 12 * k, lc2);
+  cl(0, -72 * k * h + sag * 1.2, 19 * k, 13.5 * k, lc1);
+  cl(0, -58 * k * h + sag, 17 * k, 11 * k, lc3);
+  // 叶片高光
+  ctx.fillStyle = st === 'wilt' ? 'rgba(220,215,160,0.25)' : 'rgba(170,220,170,0.35)';
+  for (const [ex, ey, er] of [[-20, -62, 5], [12, -68, 6], [-2, -78, 5], [18, -58, 4]]) {
+    ctx.beginPath(); ctx.ellipse(ex * k + sway, ey * k * h + sag, er * k * 1.4, er * k * 0.7, -0.4, 0, TAU); ctx.fill();
+  }
+  if (st === 'bloom') {
+    camelliaBloom(-15 * k + sway, -64 * k, 11 * k, 0.4);
+    camelliaBloom(14 * k + sway, -68 * k, 10 * k, 1.9);
+    camelliaBloom(0 + sway, -84 * k, 9.5 * k, 3.0);
+    // 花苞
+    ctx.fillStyle = '#FCF4EC'; ctx.beginPath(); ctx.ellipse(22 * k + sway, -52 * k, 4.6 * k, 6 * k, 0.5, 0, TAU); ctx.fill();
+    ctx.fillStyle = 'rgba(214,62,90,0.9)'; ctx.beginPath(); ctx.arc(23 * k + sway, -50 * k, 2.2 * k, 0, TAU); ctx.fill();
+  } else if (st === 'green') {
+    ctx.fillStyle = '#6FA57A';
+    for (const [bx, by] of [[-12, -64], [13, -66], [0, -80]]) { ctx.beginPath(); ctx.ellipse(bx * k + sway, by * k, 3.8 * k, 5 * k, 0.3, 0, TAU); ctx.fill(); }
+  } else {
+    // 蔫了：两朵发褐的花垂着
+    ctx.fillStyle = '#C9A08E';
+    ctx.beginPath(); ctx.ellipse(-14 * k + sway, -56 * k, 5.5 * k, 4 * k, 0.5, 0, TAU); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(13 * k + sway, -54 * k, 5 * k, 3.6 * k, -0.4, 0, TAU); ctx.fill();
+  }
+  ctx.restore();
+  addHit(P.x - 34 * k, P.y - 96 * k, 68 * k, 104 * k, waterCamellia, false, 'pot');
+}
+function waterCamellia() {
+  const p = save.plants.camellia;
+  const before = camelliaStage();
+  if (p.water >= 96) { toast('茶花不渴，土还是湿的'); sfxUi(); return; }
+  p.water = Math.min(100, p.water + 45);
+  const after = camelliaStage();
+  saveDirty = true;
+  const G = roomGeom(), k = Math.max(0.62, roomK());
+  for (let i = 0; i < 4; i++) particles.push({ type: 'petal', col: '120,180,230', x: G.pot.x + rand(-14, 14) * k, y: G.pot.y - 92 * k, vx: rand(-8, 8), vy: rand(45, 95), t: 0, life: rand(0.45, 0.7), s: rand(3, 4.2) });
+  if (after === 'bloom' && before !== 'bloom') {
+    toast('给茶花浇了水，茶花开了');
+    sfxChime();
+    if (onceToday('camellia|bloom')) lifeLog('窗边的茶花开了，红白相间的几朵，开得正好。');
+  } else if (after === 'green' && before === 'wilt') {
+    toast('给茶花浇了水，叶子重新挺起来了'); sfxSoft();
+  } else {
+    toast('给茶花浇了水'); sfxSoft();
+  }
+  persist();
+}
+function spawnPetals(G, n) {
+  const k = Math.max(0.62, roomK());
+  for (let i = 0; i < n; i++) particles.push({ type: 'petal', col: '240,150,170', x: G.pot.x + rand(-18, 18) * k, y: G.pot.y - rand(56, 84) * k, vx: rand(-14, 14), vy: rand(18, 30), t: 0, life: rand(1.6, 2.4), s: rand(3.6, 5.2) });
+}
 function drawTree(G) {
   const t = G.tree, k = roomK();
   const kp = k * (isNarrow() ? 0.70 : 1);
@@ -2452,6 +2602,7 @@ function drawRoom(P, t) {
   drawBed(G.bed);
   drawLitter(G.litter);
   drawBowl(G.bowl);
+  drawCamellia(G);
   // 光线
   if (P.tint) { ctx.fillStyle = P.tint; ctx.fillRect(0, 0, VW, VH); }
   if (P.lamp > 0) {
@@ -2741,9 +2892,11 @@ function drawCatSit(cat, b, pose, t, R, whiteAmt) {
   ctx.translate(0, -96);
   if (pose === 'pet') ctx.rotate(Math.sin(t * 3) * 0.045);
   else if (pose === 'play') ctx.rotate(-0.05);
+  else if (pose === 'sniff') { ctx.translate((R.dir >= 0 ? 1 : -1) * 5, -2 + Math.sin(t * 5) * 1.6); ctx.rotate((R.dir >= 0 ? 1 : -1) * 0.16); }
   let mode = 'open';
   if (pose === 'pet') mode = 'happy';
   if (pose === 'play') mode = 'excited';
+  if (pose === 'sniff') mode = 'happy';
   drawHead(b, 34, mode, t, R.blinkT > 0, whiteAmt);
   ctx.restore();
   // 玩逗猫棒：抬爪去够
@@ -3143,6 +3296,11 @@ function drawParticles() {
       ctx.fillStyle = `rgba(232,106,130,${(a * 0.9).toFixed(3)})`;
       heartPath(p.x, p.y, p.s);
       ctx.fill();
+    } else if (p.type === 'petal') {
+      ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(Math.sin(p.t * 3.2 + p.x * 0.05) * 0.9 + p.t * 2.2);
+      ctx.fillStyle = `rgba(${p.col || '240,150,170'},${(a * 0.95).toFixed(3)})`;
+      ctx.beginPath(); ctx.ellipse(0, 0, p.s || 4.4, (p.s || 4.4) * 0.62, 0, 0, TAU); ctx.fill();
+      ctx.restore();
     } else if (p.type === 'zzz') {
       ctx.font = `700 ${(14 + k * 9).toFixed(1)}px ${FONT}`;
       ctx.fillStyle = `rgba(90,80,110,${(a * 0.75).toFixed(3)})`;
@@ -4090,7 +4248,7 @@ function onDown(x, y) {
   }
   const h = hitTest(x, y);
   const c = catAt(x, y);
-  if (h && !((h.tag === 'curtain' || h.tag === 'rug') && c)) { h.fn(); return; }
+  if (h && !((h.tag === 'curtain' || h.tag === 'rug' || h.tag === 'pot') && c)) { h.fn(); return; }
   if (c) { selectCat(c.id); petCat(c); return; }
 }
 function onKey(e) {
