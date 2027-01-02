@@ -4,15 +4,15 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 <meta name="theme-color" content="#F1E3CC">
-<meta name="description" content="猫在家：实时陪伴型养猫，从小养起，慢慢变老">
+<meta name="description" content="猫猫在家：实时陪伴型养猫，从小养起，慢慢变老">
 <link rel="manifest" href="./manifest.json">
 <link rel="icon" href="./icons/favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
-<meta name="apple-mobile-web-app-title" content="猫在家">
-<title>猫在家</title>
+<meta name="apple-mobile-web-app-title" content="猫猫在家">
+<title>猫猫在家</title>
 <style>
   html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #EADCC6; overscroll-behavior: none; }
   body { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif; -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
@@ -41,7 +41,7 @@
 </head>
 <body>
 <div id="bootHint">
-  <b>猫在家</b>
+  <b>猫猫在家</b>
   <p>如果一直停在这一页，说明当前的打开方式没有运行网页脚本。</p>
   <p>请用 Safari 或 Chrome 浏览器打开这个文件。手机上的「文件预览」和聊天软件自带的预览不会运行游戏。</p>
 </div>
@@ -62,7 +62,7 @@ window.addEventListener('error', function (e) {
 'use strict';
 
 /* ============================================================
-   猫在家 · 实时陪伴型养猫（单文件，无外部依赖）
+   猫猫在家 · 实时陪伴型养猫（单文件，无外部依赖）
    时间全部按系统时钟：长大、变老、离家、归来都以现实时间计算
    模块：DATA / 工具 / SAVE / AUDIO / 规则(时间·缺席·寿命) / 模拟 / 绘制 / 输入 / 主循环
    ============================================================ */
@@ -362,7 +362,7 @@ function exportSave() {
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
     const d = new Date();
-    a.download = '猫在家-备份-' + d.getFullYear() + pad2(d.getMonth() + 1) + pad2(d.getDate()) + '.json';
+    a.download = '猫猫在家-备份-' + d.getFullYear() + pad2(d.getMonth() + 1) + pad2(d.getDate()) + '.json';
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -509,17 +509,16 @@ function toggleMute() {
   persist(true);
 }
 
+const APP_VER = '1.0.11';   // 与 mycats/sw.js 的 VERSION 保持一致
 const BGM_SONGS = [
-  // 斯卡布罗集市：97.2 秒，白天播
-  { name: '斯卡布罗集市', ms: 150, night: false, notes:
-      'D4:2 A4:2 F4:2 E4:2 C4:4 D4:2 A4:2 F4:2 E4:2 G4:4 D4:2 A4:2 F4:2 C4:2 E4:4 D4:2 A4:2 F4:2 C4:2 ' +
-      'G4:4 D4:2 A4:2 F4:2 C4:2 E4:2 D4:2 D4:12 D4:8 D4:4 A4:2 A4:8 A4:2 E4:2 E4:2 E4:2 F4:2 E4:4 D4:24 ' +
-      'D4:2 F4:2 A4:4 C5:4 D5:8 C5:4 A4:4 B4:4 G4:4 A4:24 D4:2 A4:2 F4:2 E4:2 D4:2 C4:2 E4:2 D4:2 D4:4 ' +
-      'D5:4 D5:8 D5:4 C5:8 A4:4 A4:4 G4:4 F4:4 E4:2 C4:2 C5:8 D4:2 A4:2 F4:2 E4:2 D4:4 D4:8 A4:4 G4:8 ' +
-      'F4:4 E4:4 D4:4 C4:4 D4:24 D4:2 A4:2 F4:2 E4:2 D4:2 C4:2 E4:2 D4:2 C4:2 D4:2 D4:4 D4:8 D4:4 A4:2 ' +
-      'A4:8 A4:2 E4:2 E4:2 E4:2 F4:2 E4:4 D4:24 D4:2 F4:2 A4:4 C5:4 D5:8 C5:4 A4:4 B4:4 G4:4 A4:24 D4:2 ' +
-      'A4:2 F4:2 E4:2 D4:2 C4:2 E4:2 D4:2 D4:4 D5:4 D5:8 D5:4 C5:8 A4:4 A4:4 G4:4 F4:4 E4:2 C4:2 C5:8 ' +
-      'D4:2 A4:2 F4:2 E4:2 D4:4 D4:8 A4:4 G4:8 F4:4 E4:4 D4:4 C4:4 D4:44 -:4' },
+  // 茉莉花：45.0 秒（一页钢琴谱的右手旋律，两遍），白天播
+  { name: '茉莉花', ms: 134, night: false, notes:
+      'B4:2 B4:1 D5:1 E5:1 D5:1 G5:1 E5:1 D5:6 E5:2 G5:2 A5:1 B5:1 A5:1 G5:1 E5:1 G5:1 D5:8 D5:1 B4:1 D5:4 E5:2 G5:2 A5:1 B5:1 E5:2 D5:2 D5:2 A4:2 B4:1 D5:1 B4:1 A4:1 ' +
+      'G4:1 E4:1 G4:6 B4:1 A4:1 G4:2 A4:3 B4:1 D5:3 G5:1 E5:2 D5:2 D5:2 A4:2 B4:1 D5:1 B4:1 A4:1 G4:1 A4:1 E4:2 -:2 G4:2 A4:3 B4:1 G4:1 A4:1 G4:1 E4:1 G4:1 E4:1 D4:6 ' +
+      'B4:1 A4:1 G4:2 A4:3 B4:1 D5:3 G5:1 E5:2 D5:2 D5:2 A4:2 B4:1 D5:1 B4:1 A4:1 G4:1 A4:1 E4:2 -:2 G5:2 A5:1 E5:1 G5:1 B5:1 A5:1 G5:1 E5:1 G5:1 D5:8 D6:8 ' +
+      'B4:2 B4:1 D5:1 E5:1 D5:1 G5:1 E5:1 D5:6 E5:2 G5:2 A5:1 B5:1 A5:1 G5:1 E5:1 G5:1 D5:8 D5:1 B4:1 D5:4 E5:2 G5:2 A5:1 B5:1 E5:2 D5:2 D5:2 A4:2 B4:1 D5:1 B4:1 A4:1 ' +
+      'G4:1 E4:1 G4:6 B4:1 A4:1 G4:2 A4:3 B4:1 D5:3 G5:1 E5:2 D5:2 D5:2 A4:2 B4:1 D5:1 B4:1 A4:1 G4:1 A4:1 E4:2 -:2 G4:2 A4:3 B4:1 G4:1 A4:1 G4:1 E4:1 G4:1 E4:1 D4:6 ' +
+      'B4:1 A4:1 G4:2 A4:3 B4:1 D5:3 G5:1 E5:2 D5:2 D5:2 A4:2 B4:1 D5:1 B4:1 A4:1 G4:1 A4:1 E4:2 -:2 G5:2 A5:1 E5:1 G5:1 B5:1 A5:1 G5:1 E5:1 G5:1 D5:8 D6:8' },
   // 贝加尔湖畔：115.2 秒，白天播
   { name: '贝加尔湖畔', ms: 150, night: false, notes:
       '-:4 D4:2 E4:2 F4:4 C5:4 A#4:16 -:4 C4:2 D4:2 E4:4 A#4:4 A4:16 -:4 A4:4 D5:4 C5:4 A#4:8 G4:8 E4:8 ' +
@@ -700,6 +699,83 @@ function drawMusicIcon(cx, cy) {
   if (!bgm.on) {
     ctx.strokeStyle = '#C8604F'; ctx.lineWidth = 2; ctx.lineCap = 'round';
     ctx.beginPath(); ctx.moveTo(cx - 8.5, cy + 8.5); ctx.lineTo(cx + 9, cy - 8.5); ctx.stroke();
+  }
+}
+
+/* ---- 背景音乐曲单弹窗 ---- */
+function openMusic() { state.modal = 'music'; sfxUi(); }
+function bgmDur(i) {
+  const S = BGM_SONGS[i];
+  if (bgm.parsed && bgm.parsed[i]) return bgm.parsed[i].steps * S.ms / 1000;
+  return bgmParse(S.notes).steps * S.ms / 1000;
+}
+function fmtMin(sec) { sec = Math.max(0, Math.round(sec)); return Math.floor(sec / 60) + ':' + pad2(sec % 60); }
+function bgmPlayNow(i) {
+  const S = BGM_SONGS[i]; if (!S) return;
+  if (!bgmInit()) { toast('这个浏览器暂时放不了声音'); return; }
+  const c = au.ctx;
+  if (!bgm.parsed) bgm.parsed = BGM_SONGS.map(x => bgmParse(x.notes));
+  bgm.on = true; save.music = true; saveDirty = true;
+  toast(save.muted ? '喇叭是静音的，点右上角喇叭打开声音' : '正在播放：' + S.name);
+  bgm.gain.gain.setTargetAtTime(0.5, c.currentTime, 0.08);
+  bgm.song = i; bgm.i = 0; bgm.last = i;
+  bgm.t0 = c.currentTime + 0.25;
+  bgm.nightNow = !!S.night;
+  bgm.endAt = bgm.t0 + bgm.parsed[i].steps * S.ms / 1000;
+  bgm.gapUntil = 0;
+  sfxUi(); persist(true);
+}
+function drawMusicModal() {
+  const narrow = isNarrow();
+  const cw = Math.min(narrow ? VW - 16 : 520, VW - 16);
+  const padX = narrow ? 16 : 26, tw = cw - padX * 2;
+  const nDay = BGM_SONGS.filter(s => !s.night).length, nNight = BGM_SONGS.length - nDay;
+  const sub = wrapLines('共 ' + BGM_SONGS.length + ' 首：白天放 ' + nDay + ' 首，夜里放 ' + nNight + ' 首。每首放完会安静一会儿再自动换下一首；点一首可以马上听。', tw, narrow ? 12 : 12.5, 500);
+  const lh = narrow ? 18 : 19;
+  const headH = narrow ? 60 : 70;
+  const subH = sub.length * lh;
+  const rowH = narrow ? 52 : 54, gap = 8;
+  const listH = BGM_SONGS.length * rowH + (BGM_SONGS.length - 1) * gap;
+  const btnH = 44;
+  const ch = headH + subH + 12 + listH + 16 + btnH + 16;
+  const { cx, cy } = modalBox(cw, ch);
+  text('背景音乐', cx + padX, cy + (narrow ? 38 : 46), narrow ? 20 : 22, INK, 'left', 800);
+  let y = cy + headH;
+  sub.forEach((ln, i) => text(ln, cx + padX, y + 13 + i * lh, narrow ? 12 : 12.5, SUB, 'left', 500));
+  y += subH + 12;
+  for (let i = 0; i < BGM_SONGS.length; i++) {
+    const S = BGM_SONGS[i];
+    const playing = bgm.on && bgm.song === i && !bgm.hidden;
+    const rx = cx + padX, ry = y + i * (rowH + gap);
+    const hover = mouseIn(rx, ry, tw, rowH);
+    ctx.fillStyle = playing ? '#FFF1DC' : (hover ? '#FFFFFF' : 'rgba(255,252,245,0.9)');
+    rr(rx, ry, tw, rowH, 14); ctx.fill();
+    ctx.strokeStyle = playing ? '#E39A3F' : 'rgba(150,120,90,0.28)'; ctx.lineWidth = playing ? 2 : 1.2; ctx.stroke();
+    ctx.save(); ctx.translate(rx + 24, ry + rowH / 2 + 1); ctx.scale(0.82, 0.82); ctx.globalAlpha = playing ? 1 : 0.5;
+    drawMusicIcon(0, 0);
+    ctx.restore();
+    text(S.name, rx + 46, ry + rowH / 2 + 5, narrow ? 15 : 15.5, INK, 'left', 800);
+    // 右侧：正在播放 / 时段 / 时长
+    const dur = fmtMin(bgmDur(i));
+    text(dur, rx + tw - 14, ry + rowH / 2 + 5, 12.5, SUB, 'right', 600);
+    const durW = textW(dur, 12.5, 600);
+    const tag = S.night ? '夜里' : '白天';
+    const tgW = textW(tag, 11, 700) + 18;
+    const tgX = rx + tw - 14 - durW - 10 - tgW;
+    ctx.fillStyle = S.night ? '#E6E1F4' : '#FFF1DC';
+    rr(tgX, ry + rowH / 2 - 11, tgW, 22, 11); ctx.fill();
+    text(tag, tgX + tgW / 2, ry + rowH / 2 + 4, 11, S.night ? '#5F61AA' : '#A8692A', 'center', 700);
+    if (playing) text('正在播放', tgX - 8, ry + rowH / 2 + 4, 11, '#C2661F', 'right', 700);
+    addHit(rx, ry, tw, rowH, () => bgmPlayNow(i), true);
+  }
+  y += listH + 16;
+  if (narrow) {
+    const w2 = Math.floor((tw - 10) / 2);
+    drawBtn(bgm.on ? '音乐：开' : '音乐：关', cx + padX, y, w2, btnH, bgm.on ? 'primary' : 'plain', toggleMusic, true);
+    drawBtn('关闭', cx + padX + tw - w2, y, w2, btnH, 'plain', () => closeModal(), true);
+  } else {
+    drawBtn(bgm.on ? '背景音乐：开' : '背景音乐：关', cx + padX, y, 176, btnH, bgm.on ? 'primary' : 'plain', toggleMusic, true);
+    drawBtn('关闭', cx + cw - padX - 100, y, 100, btnH, 'plain', () => closeModal(), true);
   }
 }
 
@@ -2166,7 +2242,7 @@ function drawSunPatch(G) {
 const RUG_STYLES = [
   { name: '素色', plain: true },
   { name: '暖阳红黄', bg: '#F8E9CD', main: '#DE7E64', accent: '#F0BF6A', line: '#C9644E', edge: '#E7CFA6' },
-  { name: '暮色蓝紫', bg: '#E8E5F5', main: '#7D7BC6', accent: '#ADA0DC', line: '#5F61AA', edge: '#CFCBE8' },
+  { name: '暮色蓝紫', simple: true, bg: '#E8E5F5', main: '#7D7BC6', accent: '#ADA0DC', line: '#5F61AA', edge: '#CFCBE8' },
   { name: '冰雪银蓝', bg: '#F3F6F9', main: '#9AB1C7', accent: '#C7D7E5', line: '#7C94AB', edge: '#D6DEE5' },
 ];
 function rugIdx() { return clamp(save.rug | 0, 0, RUG_STYLES.length - 1); }
@@ -2193,7 +2269,28 @@ function drawRug(G, P) {
     ctx.beginPath(); ctx.ellipse(R.x, R.y, R.rx, R.ry, 0, 0, TAU); ctx.clip();
     ctx.translate(R.x, R.y); ctx.scale(R.rx, R.ry);
     const ell = (r2) => { ctx.beginPath(); ctx.ellipse(0, 0, r2, r2, 0, 0, TAU); };
+    const dia = (half, fill) => {
+      ctx.fillStyle = fill;
+      ctx.beginPath(); ctx.moveTo(0, -half); ctx.lineTo(half * 1.7, 0); ctx.lineTo(0, half); ctx.lineTo(-half * 1.7, 0); ctx.closePath(); ctx.fill();
+    };
     ctx.fillStyle = S.bg; ctx.fillRect(-1.1, -1.1, 2.2, 2.2);
+    if (S.simple) {
+      // 简洁款：外圈双线 + 中央菱形套娃 + 四方大菱形 + 四角小菱形
+      ctx.strokeStyle = S.line; ctx.lineWidth = 0.032; ell(0.9); ctx.stroke();
+      ctx.strokeStyle = S.edge; ctx.lineWidth = 0.02; ell(0.84); ctx.stroke();
+      dia(0.56, S.main); dia(0.45, S.bg); dia(0.34, S.accent); dia(0.23, S.bg); dia(0.12, S.accent); dia(0.055, S.line);
+      for (const [dx, dy] of [[0.64, 0], [-0.64, 0], [0, 0.64], [0, -0.64]]) {
+        ctx.save(); ctx.translate(dx, dy); ctx.rotate(Math.PI / 4);
+        ctx.fillStyle = S.main; ctx.fillRect(-0.085, -0.085, 0.17, 0.17);
+        ctx.fillStyle = S.accent; ctx.fillRect(-0.04, -0.04, 0.08, 0.08);
+        ctx.restore();
+      }
+      for (const [dx, dy] of [[0.44, 0.44], [-0.44, 0.44], [0.44, -0.44], [-0.44, -0.44]]) {
+        ctx.save(); ctx.translate(dx, dy); ctx.rotate(Math.PI / 4);
+        ctx.fillStyle = S.accent; ctx.fillRect(-0.06, -0.06, 0.12, 0.12);
+        ctx.restore();
+      }
+    } else {
     // 外圈边线
     ctx.strokeStyle = S.line; ctx.lineWidth = 0.028; ell(0.9); ctx.stroke();
     ctx.strokeStyle = S.edge; ctx.lineWidth = 0.016; ell(0.84); ctx.stroke();
@@ -2209,10 +2306,6 @@ function drawRug(G, P) {
       ctx.restore();
     }
     // 中央大菱形套小菱形（四重对称）
-    const dia = (half, fill) => {
-      ctx.fillStyle = fill;
-      ctx.beginPath(); ctx.moveTo(0, -half); ctx.lineTo(half * 1.7, 0); ctx.lineTo(0, half); ctx.lineTo(-half * 1.7, 0); ctx.closePath(); ctx.fill();
-    };
     dia(0.44, S.main); dia(0.33, S.bg); dia(0.23, S.accent); dia(0.13, S.bg);
     ctx.strokeStyle = S.line; ctx.lineWidth = 0.02;
     ctx.beginPath(); ctx.moveTo(0, -0.06); ctx.lineTo(0.1, 0); ctx.lineTo(0, 0.06); ctx.lineTo(-0.1, 0); ctx.closePath(); ctx.stroke();
@@ -2238,6 +2331,7 @@ function drawRug(G, P) {
       ctx.closePath(); ctx.stroke();
     };
     zig(0.8, 0.87, 32);
+    }
     ctx.restore();
     // 边缘包边（银边/同色系）
     ctx.strokeStyle = S.edge; ctx.lineWidth = 5 * k;
@@ -3160,7 +3254,7 @@ function drawTopBar() {
     addHit(x, y, cw, chh, () => openAdopt(false));
   }
   if (narrow) {
-    // 右侧竖排 4 个：回忆簿 / 备份 / 音乐 / 静音
+    // 右侧竖排 4 个：回忆簿 / 备份 / 音乐曲单 / 静音
     const bw = sideW, bh = 30, bxs = VW - 8 - bw;
     drawTopBtn(bxs, 8, bw, bh, '回忆簿', () => openMemory(), false, 12, 10);
     drawTopBtn(bxs, 42, bw, bh, '备份', () => { state.modal = 'backup'; sfxUi(); }, true, 12, 10);
@@ -3172,7 +3266,7 @@ function drawTopBar() {
       drawIcon(bxs + bw / 2, yy + bh / 2);
       addHit(bxs, yy, bw, bh, fn);
     };
-    iconBtn(76, toggleMusic, drawMusicIcon);
+    iconBtn(76, openMusic, drawMusicIcon);
     iconBtn(110, toggleMute, drawSpeakerIcon);
   } else {
     // 右上按钮：回忆簿 / 备份 / 音乐 / 静音
@@ -3191,7 +3285,7 @@ function drawTopBar() {
       addHit(bx, by, bw3, bh, fn);
       bx += bw3 + gap;
     };
-    iconBtn(toggleMusic, drawMusicIcon);
+    iconBtn(openMusic, drawMusicIcon);
     iconBtn(toggleMute, drawSpeakerIcon);
   }
 }
@@ -3621,7 +3715,7 @@ function drawMemoryModal() {
   const { cx, cy } = modalBox(cw, ch);
   const px = cx + padX;
   text('回忆簿', px, cy + (narrow ? 37 : 42), narrow ? 20 : 23, INK, 'left', 800);
-  text('猫在家 · ' + fmtDate(state.now), cx + cw - padX, cy + (narrow ? 35 : 40), narrow ? 11 : 12.5, SUB, 'right', 500);
+  text('猫猫在家 · ' + fmtDate(state.now), cx + cw - padX, cy + (narrow ? 35 : 40), narrow ? 11 : 12.5, SUB, 'right', 500);
   let y = cy + headH;
   const div = (yy) => {
     ctx.strokeStyle = 'rgba(150,120,90,0.14)'; ctx.lineWidth = 1;
@@ -3875,6 +3969,7 @@ function drawBackupModal() {
   let bodyH = 0;
   blocks.forEach((b, i) => { bodyH += b.lines.length * lh + (i === blocks.length - 1 ? 0 : 5); });
   const footLines = wrapLines('把这个文件放到 GitHub Pages 上或者别挪位置，存档会更稳。', tw, 11.5, 500);
+  footLines.push('猫猫在家 v' + APP_VER + ' · © 始于北海');
   const headerH = narrow ? 58 : 70;
   const btnArea = narrow ? 46 + 10 + 40 : 46;
   const ch = headerH + bodyH + 14 + btnArea + 12 + footLines.length * 17 + 14;
@@ -4077,6 +4172,7 @@ function render() {
   else if (state.modal === 'backup') drawBackupModal();
   else if (state.modal === 'importConfirm') drawImportConfirmModal();
   else if (state.modal === 'profile') drawProfileModal();
+  else if (state.modal === 'music') drawMusicModal();
   syncNameInput();
   // 光标
   let cur = 'default';
