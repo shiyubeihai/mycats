@@ -108,14 +108,14 @@ for (const b of BREEDS) BREED_BY_ID[b.id] = b;
 
 // 各花色的性格参数（trait 显示用；affGrow 好感增速；moodMul 心情衰减；fullMul 饱食衰减；其余为行为倾向）
 const TRAITS = {
-  persian:      { trait: '最懒',   affGrow: 1.25, moodMul: 0.85, fullMul: 1.0, sleepMul: 1.8,  speedMul: 0.74, petMood: 4,   playMood: 14, playDur: 6,  litterSens: 0.6, hungerSens: 0.8 },
-  black:        { trait: '聪明敏感', affGrow: 0.7, moodMul: 1.15, fullMul: 1.0, sleepMul: 1.0,  speedMul: 1.1,  petMood: 3.2, playMood: 30, playDur: 10, litterSens: 1.8, hungerSens: 1.5 },
-  tuxedo:       { trait: '乖巧',   affGrow: 1.25, moodMul: 1.0,  fullMul: 1.0, sleepMul: 1.0,  speedMul: 1.0,  petMood: 4,   playMood: 25, playDur: 9,  litterSens: 1.0, hungerSens: 1.0 },
-  tabby_brown:  { trait: '独立',   affGrow: 0.7,  moodMul: 0.85, fullMul: 1.0, sleepMul: 1.0,  speedMul: 1.0,  petMood: 3,   playMood: 18, playDur: 8,  litterSens: 1.0, hungerSens: 1.0 },
-  tabby_yellow: { trait: '独立',   affGrow: 0.7,  moodMul: 0.85, fullMul: 1.0, sleepMul: 1.0,  speedMul: 1.0,  petMood: 3,   playMood: 18, playDur: 8,  litterSens: 1.0, hungerSens: 1.0 },
-  orange:       { trait: '最粘人', affGrow: 1.6,  moodMul: 1.3,  fullMul: 1.0, sleepMul: 0.95, speedMul: 0.96, petMood: 7,   playMood: 25, playDur: 10, litterSens: 1.0, hungerSens: 1.1 },
-  siberian:     { trait: '沉稳',   affGrow: 1.0,  moodMul: 0.65, fullMul: 1.0, sleepMul: 1.1,  speedMul: 1.02, petMood: 4,   playMood: 22, playDur: 9,  litterSens: 0.9, hungerSens: 0.7 },
-  blue:         { trait: '娇气',   affGrow: 1.25, moodMul: 1.0,  fullMul: 1.5, sleepMul: 1.05, speedMul: 0.95, petMood: 4.5, playMood: 24, playDur: 9,  litterSens: 1.1, hungerSens: 1.5 },
+  persian:      { trait: '最懒',   affGrow: 1.25, moodMul: 0.85, fullMul: 1.0, sleepMul: 1.8,  speedMul: 0.74, petMood: 4,   playMood: 14, playDur: 6,  litterSens: 0.6, hungerSens: 0.8, meow: 1.8 },
+  black:        { trait: '聪明敏感', affGrow: 0.7, moodMul: 1.15, fullMul: 1.0, sleepMul: 1.0,  speedMul: 1.1,  petMood: 3.2, playMood: 30, playDur: 10, litterSens: 1.8, hungerSens: 1.5, meow: 0.45 },
+  tuxedo:       { trait: '乖巧',   affGrow: 1.25, moodMul: 1.0,  fullMul: 1.0, sleepMul: 1.0,  speedMul: 1.0,  petMood: 4,   playMood: 25, playDur: 9,  litterSens: 1.0, hungerSens: 1.0, meow: 1 },
+  tabby_brown:  { trait: '独立',   affGrow: 0.7,  moodMul: 0.85, fullMul: 1.0, sleepMul: 1.0,  speedMul: 1.0,  petMood: 3,   playMood: 18, playDur: 8,  litterSens: 1.0, hungerSens: 1.0, meow: 0.55 },
+  tabby_yellow: { trait: '独立',   affGrow: 0.7,  moodMul: 0.85, fullMul: 1.0, sleepMul: 1.0,  speedMul: 1.0,  petMood: 3,   playMood: 18, playDur: 8,  litterSens: 1.0, hungerSens: 1.0, meow: 0.55 },
+  orange:       { trait: '最粘人', affGrow: 1.6,  moodMul: 1.3,  fullMul: 1.0, sleepMul: 0.95, speedMul: 0.96, petMood: 7,   playMood: 25, playDur: 10, litterSens: 1.0, hungerSens: 1.1, meow: 1.8 },
+  siberian:     { trait: '沉稳',   affGrow: 1.0,  moodMul: 0.65, fullMul: 1.0, sleepMul: 1.1,  speedMul: 1.02, petMood: 4,   playMood: 22, playDur: 9,  litterSens: 0.9, hungerSens: 0.7, meow: 0.06 },
+  blue:         { trait: '娇气',   affGrow: 1.25, moodMul: 1.0,  fullMul: 1.5, sleepMul: 1.05, speedMul: 0.95, petMood: 4.5, playMood: 24, playDur: 9,  litterSens: 1.1, hungerSens: 1.5, meow: 1.2 },
 };
 // 好感度：初始约 5，每天通过互动缓慢增长（每只猫每天有上限：4 × affGrow）
 const CARE = { petAff: 0.8, playAff: 2.0, eatAff: 0.4, affCapBase: 4, escapeLoss: 8 };
@@ -429,6 +429,33 @@ function sfxPop() { auTone({ type: 'sine', freq: 660, freqEnd: 990, dur: 0.09, p
 function sfxMeow() {
   auTone({ type: 'triangle', freq: 560, freqEnd: 860, dur: 0.16, peak: 0.15, attack: 0.03 });
   auTone({ type: 'triangle', freq: 860, freqEnd: 540, dur: 0.24, peak: 0.13, delay: 0.15, attack: 0.02 });
+}
+// 猫自己叫一声（比领养时的叫声轻）：品种、年龄决定音高和叫法
+function sfxMeowCat(c) {
+  const now = state.now;
+  const young = now - c.bornAt < 548 * DAY;        // 未成年声音更尖
+  let p = 1;
+  if (c.breed === 'siberian') p = 0.74;            // 大猫声音低沉
+  else if (c.breed === 'persian') p = 0.92;        // 懒洋洋
+  else if (c.breed === 'orange') p = 1.08;
+  else if (c.breed === 'blue') p = 1.06;
+  else if (c.breed === 'black') p = 1.0;
+  if (young) p *= 1.22;
+  p *= rand(0.94, 1.08);
+  const peak = 0.1;
+  if (c.breed === 'persian') {
+    // 拖着长音、懒懒的一声
+    auTone({ type: 'triangle', freq: 520 * p, freqEnd: 430 * p, dur: 0.5, peak: peak * 0.9, attack: 0.07 });
+    auTone({ type: 'sine', freq: 520 * p, freqEnd: 430 * p, dur: 0.5, peak: peak * 0.3, attack: 0.07 });
+  } else if (Math.random() < 0.5) {
+    // 短促一声
+    auTone({ type: 'triangle', freq: 600 * p, freqEnd: 900 * p, dur: 0.15, peak, attack: 0.03 });
+    auTone({ type: 'triangle', freq: 900 * p, freqEnd: 560 * p, dur: 0.22, peak: peak * 0.85, delay: 0.14, attack: 0.02 });
+  } else {
+    // 拖长一点
+    auTone({ type: 'triangle', freq: 640 * p, freqEnd: 920 * p, dur: 0.18, peak, attack: 0.035 });
+    auTone({ type: 'triangle', freq: 920 * p, freqEnd: 600 * p, dur: 0.34, peak: peak * 0.8, delay: 0.17, attack: 0.02 });
+  }
 }
 function sfxPurr() {
   const c = au.ctx; if (!c || au.muted) return;
@@ -1086,7 +1113,7 @@ function createRuntime(cat) {
     dir: 1, pose: 'sit', poseT: 0, poseDur: 0, thenPose: null, tx: 0, ty: 0,
     thinkIn: rand(1.5, 4), blinkIn: rand(1.5, 5), blinkT: 0,
     playCd: 0, ballCd: 0, petCd: 0, affDay: '', affGain: 0, zzzT: rand(0.4, 1.2),
-    treeCd: 0, onTree: false, bed: null, bedWant: null, bedCd: 0, zoomUntil: 0, zoomY: 0, watch: 0, beg: 0,
+    treeCd: 0, onTree: false, bed: null, bedWant: null, bedCd: 0, meowCd: 0, zoomUntil: 0, zoomY: 0, watch: 0, beg: 0,
   };
   nudgeApart(cat, rt[cat.id]);
 }
@@ -1416,6 +1443,21 @@ function startWrestle(now) {
     lifeLog(tpl.replace('{a}', a.name).replace('{b}', b.name));
   }
 }
+// 猫自己偶尔叫一声：醒着、不在忙的时候，按品种性格的概率来（西森几乎不叫，橘猫/波斯最爱叫）
+function tryAmbientMeows(now) {
+  for (const c of homeCats()) {
+    const R = rt[c.id]; if (!R) continue;
+    if (R.pose === 'sleep' || R.pose === 'eat' || R.pose === 'litter') continue;
+    if (now < (R.meowCd || 0)) continue;
+    const T = traitOf(c);
+    if (Math.random() < 0.014 * (T.meow || 1)) {
+      R.meowCd = now + rand(18, 35) * 1000;
+      sfxMeowCat(c);
+      return c.id;
+    }
+  }
+  return null;
+}
 function startZoom(now) {
   if (state.wrestle || state.play || state.ball) return;
   const hour = curHour();
@@ -1464,7 +1506,10 @@ function updateObs(dt) {
     // 守空碗
     if (R.pose === 'sit' && !R.onTree && save.bowl === 0 && c.full < 45 && Math.abs(R.x - G.bowl.x) < 95) {
       R.beg += dt;
-      if (R.beg >= 16 && onceToday('beg|' + c.id)) lifeLog(c.name + ' 守在空碗边等开饭，等得一脸委屈。');
+      if (R.beg >= 16 && onceToday('beg|' + c.id)) {
+        lifeLog(c.name + ' 守在空碗边等开饭，等得一脸委屈。');
+        if ((traitOf(c).meow || 0) >= 0.5) sfxMeowCat(c);
+      }
     } else R.beg = 0;
   }
 }
@@ -1479,6 +1524,10 @@ function doFeed() {
   for (const c of homeCats()) {
     const R = rt[c.id]; if (!R) continue;
     if (c.full < 85 && (R.pose === 'sit' || (R.pose === 'sleep' && c.full < 45))) { R.pose = 'sit'; R.poseT = 0; R.thinkIn = 0; }
+  }
+  for (const c of homeCats()) {
+    const R = rt[c.id]; if (!R || R.pose === 'sleep') continue;
+    if (Math.random() < 0.3 * (traitOf(c).meow || 1)) { sfxMeowCat(c); break; }
   }
   saveDirty = true;
   persist();
@@ -3744,6 +3793,7 @@ function tick(dt) {
     checkStages(now, false);
     if (now - state.lastWrestle > 30000 && Math.random() < 0.25) startWrestle(now);
     if (Math.random() < 0.15) startZoom(now);
+    tryAmbientMeows(now);
     // 页面开着的时候：隔一阵自己添一条日常，直到当天 5 条上限
     if (now >= (state.lifeNext || 0)) {
       state.lifeNext = now + rand(20, 55) * MIN;
