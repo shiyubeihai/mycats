@@ -244,6 +244,7 @@ function defaultSave(now) {
     curtains: { lace: false, velvet: false },     // 窗帘：true = 展开（盖住窗），false = 挂起（收拢在两侧）
     logTrimmed: false,                            // 日志超出上限被清理过
     music: true,                                  // 背景音乐开关
+    rug: 1,                                       // 地毯样式（RUG_STYLES 下标）
     obs: freshObs(fmtDate(now)),
   };
 }
@@ -260,6 +261,7 @@ function normalizeSave(o, now) {
   s.litter = num(o.litter, 0, 100, 20);
   s.muted = !!o.muted;
   s.music = o.music !== false;
+  s.rug = Math.round(num(o.rug, 0, RUG_STYLES.length - 1, 1));
   s.curtains = { lace: !!(o.curtains && o.curtains.lace), velvet: !!(o.curtains && o.curtains.velvet) };
   s.nextId = Math.max(1, Math.round(num(o.nextId, 1, 1e9, 1)));
   s.selected = typeof o.selected === 'string' ? o.selected : null;
@@ -1102,7 +1104,7 @@ function roomGeom() {
     bowl: { x: VW * 0.60, y: floorY + 132 * rk },
     litter: { x: VW * 0.86, y: floorY + 122 * rk },
     rug: { x: VW * 0.42, y: floorY + 188 * rk, rx: Math.min(320, VW * (VW < 720 ? 0.33 : 0.21)), ry: 58 * rk },
-    tree: { x: VW * (VW < 720 ? 0.37 : 0.355), baseY: treeBaseY, yMid: treeBaseY - treeMidOff, yTop: treeBaseY - treeTopOff },
+    tree: { x: VW * (VW < 720 ? 0.40 : 0.355), baseY: treeBaseY, yMid: treeBaseY - treeMidOff, yTop: treeBaseY - treeTopOff },
     sun: { x0: VW * 0.52, x1: VW * 0.86, y0: floorY + 70 * rk, y1: floorY + 262 * rk },
   };
 }
@@ -1255,6 +1257,27 @@ function chooseNext(c, R, now) {
     const ty = rand(bd.top, bd.bottom);
     startWalk(R, tx, ty, null);
   } else {
+    // 偶尔来个花样：追尾巴 / 打滚 / 摊平（在地板上、心情不错时；活泼的猫更常来）
+    if (!R.onTree && !R.bed) {
+      const fro = { orange: 1.5, black: 1.15, tuxedo: 1.0, blue: 0.95, tabby_brown: 0.8, tabby_yellow: 0.8, persian: 0.7, siberian: 0.5 }[c.breed] || 1;
+      const young = kit || st.id === 'teen';
+      const pT = 0.12 * fro * (young ? 1.35 : 1) * (c.mood >= 55 ? 1 : 0.4);
+      if (Math.random() < pT) {
+        const u = Math.random();
+        const trick = u < 0.34 ? 'chase' : u < 0.67 ? 'roll' : 'sploot';
+        R.pose = trick; R.poseT = 0;
+        R.poseDur = trick === 'chase' ? rand(2.2, 3.6) : trick === 'roll' ? rand(2.6, 4.2) : rand(4.5, 8);
+        R.blinkT = 0;
+        if (onceToday(trick + '|' + c.id)) {
+          lifeLog(trick === 'chase'
+            ? c.name + ' 追着自己的尾巴转了好几圈，最后晕乎乎地坐下了。'
+            : trick === 'roll'
+              ? c.name + ' 四脚朝天打了个滚，露出软软的肚皮。'
+              : c.name + ' 在地板上摊成了一张猫饼，四只脚都伸得直直的。');
+        }
+        return;
+      }
+    }
     R.pose = 'sit'; R.poseT = 0; R.thinkIn = rand(2.5, 6.5);
     nudgeApart(c, R);
   }
@@ -1279,7 +1302,7 @@ function onReach(c, R, G) {
     R.onTree = true;
     const rk = roomK();
     const top = Math.random() < 0.65;
-    R.x = top ? G.tree.x + rand(-12, 14) * rk : G.tree.x - 40 * rk;
+    R.x = top ? G.tree.x + rand(-6, 8) * rk : G.tree.x + rand(-14, -2) * rk;
     R.y = top ? G.tree.yTop - 1 : G.tree.yMid - 1;
     R.dir = Math.random() < 0.5 ? 1 : -1;
     R.poseT = 0;
@@ -1369,6 +1392,9 @@ function updateCats(dt) {
         saveDirty = true;
         R.pose = 'sit'; R.poseT = 0; R.thinkIn = rand(2, 5);
       }
+    } else if (p === 'sploot' || p === 'roll' || p === 'chase') {
+      R.poseT += dt;
+      if (R.poseT >= R.poseDur) { R.pose = 'sit'; R.poseT = 0; R.thinkIn = rand(1.6, 4); }
     } else if (p === 'pet') {
       R.poseT += dt;
       if (R.poseT >= 1.7) { R.pose = 'sit'; R.poseT = 0; R.thinkIn = rand(1.5, 4); }
@@ -2136,45 +2162,171 @@ function drawSunPatch(G) {
   ctx.closePath();
   ctx.fill();
 }
+/* ---- 地毯：几何对称图案，点一下换一种配色 ---- */
+const RUG_STYLES = [
+  { name: '素色', plain: true },
+  { name: '暖阳红黄', bg: '#F8E9CD', main: '#DE7E64', accent: '#F0BF6A', line: '#C9644E', edge: '#E7CFA6' },
+  { name: '暮色蓝紫', bg: '#E8E5F5', main: '#7D7BC6', accent: '#ADA0DC', line: '#5F61AA', edge: '#CFCBE8' },
+  { name: '冰雪银蓝', bg: '#F3F6F9', main: '#9AB1C7', accent: '#C7D7E5', line: '#7C94AB', edge: '#D6DEE5' },
+];
+function rugIdx() { return clamp(save.rug | 0, 0, RUG_STYLES.length - 1); }
+function cycleRug() {
+  save.rug = (rugIdx() + 1) % RUG_STYLES.length;
+  toast('地毯：' + RUG_STYLES[rugIdx()].name);
+  sfxSoft();
+  saveDirty = true;
+  persist();
+}
+function drawRug(G, P) {
+  const R = G.rug, S = RUG_STYLES[rugIdx()];
+  const k = roomK();
+  // 落影
+  ctx.fillStyle = 'rgba(70,50,30,0.12)';
+  ctx.beginPath(); ctx.ellipse(R.x, R.y + 5 * k, R.rx * 1.01, R.ry * 1.02, 0, 0, TAU); ctx.fill();
+  if (S.plain) {
+    ctx.fillStyle = P.rug;
+    ctx.beginPath(); ctx.ellipse(R.x, R.y, R.rx, R.ry, 0, 0, TAU); ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.38)'; ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.ellipse(R.x, R.y, R.rx * 0.82, R.ry * 0.78, 0, 0, TAU); ctx.stroke();
+  } else {
+    ctx.save();
+    ctx.beginPath(); ctx.ellipse(R.x, R.y, R.rx, R.ry, 0, 0, TAU); ctx.clip();
+    ctx.translate(R.x, R.y); ctx.scale(R.rx, R.ry);
+    const ell = (r2) => { ctx.beginPath(); ctx.ellipse(0, 0, r2, r2, 0, 0, TAU); };
+    ctx.fillStyle = S.bg; ctx.fillRect(-1.1, -1.1, 2.2, 2.2);
+    // 外圈边线
+    ctx.strokeStyle = S.line; ctx.lineWidth = 0.028; ell(0.9); ctx.stroke();
+    ctx.strokeStyle = S.edge; ctx.lineWidth = 0.016; ell(0.84); ctx.stroke();
+    // 一圈小菱形（对称排布）
+    const N = 24;
+    for (let i = 0; i < N; i++) {
+      const a = (i / N) * TAU;
+      const px = Math.cos(a) * 0.72, py = Math.sin(a) * 0.72;
+      ctx.save(); ctx.translate(px, py); ctx.rotate(Math.PI / 4);
+      ctx.fillStyle = i % 2 ? S.accent : S.main;
+      const s = i % 2 ? 0.05 : 0.062;
+      ctx.fillRect(-s, -s, s * 2, s * 2);
+      ctx.restore();
+    }
+    // 中央大菱形套小菱形（四重对称）
+    const dia = (half, fill) => {
+      ctx.fillStyle = fill;
+      ctx.beginPath(); ctx.moveTo(0, -half); ctx.lineTo(half * 1.7, 0); ctx.lineTo(0, half); ctx.lineTo(-half * 1.7, 0); ctx.closePath(); ctx.fill();
+    };
+    dia(0.44, S.main); dia(0.33, S.bg); dia(0.23, S.accent); dia(0.13, S.bg);
+    ctx.strokeStyle = S.line; ctx.lineWidth = 0.02;
+    ctx.beginPath(); ctx.moveTo(0, -0.06); ctx.lineTo(0.1, 0); ctx.lineTo(0, 0.06); ctx.lineTo(-0.1, 0); ctx.closePath(); ctx.stroke();
+    // 四个正方向 & 四个斜方向的小菱形
+    for (const [dx, dy] of [[0.52, 0], [-0.52, 0], [0, 0.52], [0, -0.52]]) {
+      ctx.save(); ctx.translate(dx, dy); ctx.rotate(Math.PI / 4);
+      ctx.fillStyle = S.line; ctx.fillRect(-0.055, -0.055, 0.11, 0.11); ctx.restore();
+    }
+    for (const [dx, dy] of [[0.36, 0.36], [-0.36, 0.36], [0.36, -0.36], [-0.36, -0.36]]) {
+      ctx.save(); ctx.translate(dx, dy); ctx.rotate(Math.PI / 4);
+      ctx.fillStyle = S.accent; ctx.fillRect(-0.045, -0.045, 0.09, 0.09); ctx.restore();
+    }
+    // 锯齿边（内外两条折线环）
+    ctx.strokeStyle = S.line; ctx.lineWidth = 0.022;
+    const zig = (rIn, rOut, n) => {
+      ctx.beginPath();
+      for (let i = 0; i <= n; i++) {
+        const a = (i / n) * TAU;
+        const rr2 = i % 2 ? rOut : rIn;
+        const px = Math.cos(a) * rr2, py = Math.sin(a) * rr2;
+        if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+      }
+      ctx.closePath(); ctx.stroke();
+    };
+    zig(0.8, 0.87, 32);
+    ctx.restore();
+    // 边缘包边（银边/同色系）
+    ctx.strokeStyle = S.edge; ctx.lineWidth = 5 * k;
+    ctx.beginPath(); ctx.ellipse(R.x, R.y, R.rx - 2.5 * k, R.ry - 2.5 * k, 0, 0, TAU); ctx.stroke();
+    ctx.strokeStyle = 'rgba(255,255,255,0.35)'; ctx.lineWidth = 1.6 * k;
+    ctx.beginPath(); ctx.ellipse(R.x, R.y, R.rx - 6 * k, R.ry - 6 * k, 0, 0, TAU); ctx.stroke();
+  }
+  addHit(R.x - R.rx, R.y - R.ry, R.rx * 2, R.ry * 2.2, cycleRug, false, 'rug');
+}
 function drawTree(G) {
   const t = G.tree, k = roomK();
-  const kp = k * (isNarrow() ? 0.88 : 1);
+  const kp = k * (isNarrow() ? 0.70 : 1);
+  const x = t.x, top = t.yTop, mid = t.yMid, base = t.baseY;
+  const low = Math.min(base - 14 * k, mid + (base - mid) * 0.58);   // 下层大平台
   // 影子
   ctx.fillStyle = 'rgba(70,50,30,0.14)';
-  ctx.beginPath(); ctx.ellipse(t.x, t.baseY + 24 * k, 98 * k, 16 * k, 0, 0, TAU); ctx.fill();
-  // 底座
+  ctx.beginPath(); ctx.ellipse(x, base + 24 * k, 100 * k, 16 * k, 0, 0, TAU); ctx.fill();
+  // 底座木台
   ctx.fillStyle = '#C9A27A';
-  rr(t.x - 74 * k, t.baseY + 2 * k, 148 * k, 20 * k, 9 * k); ctx.fill();
-  ctx.fillStyle = 'rgba(255,255,255,0.18)';
-  rr(t.x - 68 * k, t.baseY + 5 * k, 136 * k, 5 * k, 3 * k); ctx.fill();
-  // 缠剑麻的立柱
-  ctx.fillStyle = '#D9C6A4';
-  rr(t.x - 8 * k, t.yTop + 10 * k, 16 * k, t.baseY - t.yTop - 2 * k, 7 * k); ctx.fill();
-  ctx.strokeStyle = 'rgba(140,110,75,0.4)'; ctx.lineWidth = 2 * k;
-  for (let yy = t.yTop + 26 * k; yy < t.baseY - 4 * k; yy += 14 * k) {
-    ctx.beginPath(); ctx.moveTo(t.x - 8 * k, yy); ctx.lineTo(t.x + 8 * k, yy - 4 * k); ctx.stroke();
+  rr(x - 82 * k, base + 2 * k, 164 * k, 20 * k, 10 * k); ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,0.2)';
+  rr(x - 76 * k, base + 5 * k, 152 * k, 5 * k, 3 * k); ctx.fill();
+  // 副立柱（右侧，托住下层平台）
+  const post2x = x + 54 * kp;
+  ctx.fillStyle = '#D2BC97';
+  rr(post2x - 6 * k, low + 12 * k, 12 * k, base - low - 8 * k, 6 * k); ctx.fill();
+  ctx.strokeStyle = 'rgba(140,110,75,0.35)'; ctx.lineWidth = 1.6 * k;
+  for (let yy = low + 24 * k; yy < base - 4 * k; yy += 11 * k) {
+    ctx.beginPath(); ctx.moveTo(post2x - 6 * k, yy); ctx.lineTo(post2x + 6 * k, yy - 3 * k); ctx.stroke();
   }
+  // 斜坡跳板：下层平台左端 → 中层平台左端
+  {
+    const ax = x - 86 * kp, ay = low + 2 * k, bx = x - 60 * kp, by = mid + 2 * k;
+    const cx = (ax + bx) / 2, cy = (ay + by) / 2, len = Math.hypot(bx - ax, by - ay), ang = Math.atan2(by - ay, bx - ax);
+    ctx.save(); ctx.translate(cx, cy); ctx.rotate(ang);
+    ctx.fillStyle = '#D9B98F';
+    rr(-len / 2, -4.5 * k, len, 9 * k, 4.5 * k); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.22)';
+    rr(-len / 2 + 3 * k, -3 * k, len - 6 * k, 2.4 * k, 1.2 * k); ctx.fill();
+    ctx.strokeStyle = 'rgba(140,105,70,0.42)'; ctx.lineWidth = 1.4 * k;
+    for (let i = 1; i <= 4; i++) {
+      const px = -len / 2 + (len * i) / 5;
+      ctx.beginPath(); ctx.moveTo(px, -3.6 * k); ctx.lineTo(px + 2.4 * k, 3.6 * k); ctx.stroke();
+    }
+    ctx.restore();
+  }
+  // 主立柱（缠剑麻，从顶到底）
+  ctx.fillStyle = '#D9C6A4';
+  rr(x - 8 * k, top + 10 * k, 16 * k, base - top - 2 * k, 7 * k); ctx.fill();
+  ctx.strokeStyle = 'rgba(140,110,75,0.4)'; ctx.lineWidth = 2 * k;
+  for (let yy = top + 26 * k; yy < base - 4 * k; yy += 14 * k) {
+    ctx.beginPath(); ctx.moveTo(x - 8 * k, yy); ctx.lineTo(x + 8 * k, yy - 4 * k); ctx.stroke();
+  }
+  // 下层大平台（带软垫）
+  ctx.fillStyle = '#9FBFD2';
+  rr(x - 84 * kp, low, 168 * kp, 15 * k, 7 * k); ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,0.25)';
+  rr(x - 76 * kp, low + 2 * k, 152 * kp, 4 * k, 2 * k); ctx.fill();
+  ctx.fillStyle = '#F0C8BE';
+  ctx.beginPath(); ctx.ellipse(x + 46 * kp, low - 3 * k, 26 * kp, 5.5 * k, 0, 0, TAU); ctx.fill();
   // 中层平台
   ctx.fillStyle = '#A9C6D6';
-  rr(t.x - 66 * kp, t.yMid, 132 * kp, 14 * k, 7 * k); ctx.fill();
+  rr(x - 62 * kp, mid, 124 * kp, 14 * k, 7 * k); ctx.fill();
   ctx.fillStyle = 'rgba(255,255,255,0.25)';
-  rr(t.x - 60 * kp, t.yMid + 2 * k, 120 * kp, 4 * k, 2 * k); ctx.fill();
+  rr(x - 56 * kp, mid + 2 * k, 112 * kp, 4 * k, 2 * k); ctx.fill();
+  // 中层左边吊着的小毛球
+  const sw2 = Math.sin(state.time * 2.1 + 1.1) * 4 * k;
+  ctx.strokeStyle = 'rgba(120,95,70,0.5)'; ctx.lineWidth = 1.5 * k;
+  ctx.beginPath(); ctx.moveTo(x - 54 * kp, mid + 12 * k); ctx.lineTo(x - 54 * kp + sw2, mid + 32 * k); ctx.stroke();
+  ctx.fillStyle = '#9CC7D8';
+  ctx.beginPath(); ctx.arc(x - 54 * kp + sw2, mid + 37 * k, 5.5 * k, 0, TAU); ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,0.4)';
+  ctx.beginPath(); ctx.arc(x - 55.6 * kp + sw2, mid + 35.4 * k, 1.9 * k, 0, TAU); ctx.fill();
   // 顶层平台
   ctx.fillStyle = '#A9C6D6';
-  rr(t.x - 54 * kp, t.yTop, 108 * kp, 14 * k, 7 * k); ctx.fill();
+  rr(x - 58 * kp, top, 116 * kp, 14 * k, 7 * k); ctx.fill();
   ctx.fillStyle = 'rgba(255,255,255,0.25)';
-  rr(t.x - 48 * kp, t.yTop + 2 * k, 96 * kp, 4 * k, 2 * k); ctx.fill();
+  rr(x - 52 * kp, top + 2 * k, 104 * kp, 4 * k, 2 * k); ctx.fill();
   // 顶层软垫
   ctx.fillStyle = '#F0C8BE';
-  ctx.beginPath(); ctx.ellipse(t.x + 6 * kp, t.yTop - 2 * k, 36 * kp, 7 * k, 0, 0, TAU); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(x + 6 * kp, top - 2 * k, 36 * kp, 7 * k, 0, 0, TAU); ctx.fill();
   // 吊着的毛球
   const sway = Math.sin(state.time * 1.8) * 6 * k;
   ctx.strokeStyle = 'rgba(120,95,70,0.5)'; ctx.lineWidth = 1.6 * k;
-  ctx.beginPath(); ctx.moveTo(t.x + 48 * kp, t.yTop + 12 * k); ctx.lineTo(t.x + 48 * kp + sway, t.yTop + 46 * k); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(x + 52 * kp, top + 12 * k); ctx.lineTo(x + 52 * kp + sway, top + 46 * k); ctx.stroke();
   ctx.fillStyle = '#F2A65A';
-  ctx.beginPath(); ctx.arc(t.x + 48 * kp + sway, t.yTop + 52 * k, 7 * k, 0, TAU); ctx.fill();
+  ctx.beginPath(); ctx.arc(x + 52 * kp + sway, top + 52 * k, 7 * k, 0, TAU); ctx.fill();
   ctx.fillStyle = 'rgba(255,255,255,0.35)';
-  ctx.beginPath(); ctx.arc(t.x + 46 * kp + sway, t.yTop + 50 * k, 2.4 * k, 0, TAU); ctx.fill();
+  ctx.beginPath(); ctx.arc(x + 50 * kp + sway, top + 50 * k, 2.4 * k, 0, TAU); ctx.fill();
 }
 function drawRoom(P, t) {
   const G = roomGeom();
@@ -2197,11 +2349,8 @@ function drawRoom(P, t) {
   }
   // 落地窗帘（两层：白色蕾丝 + 灰色丝绒）
   drawCurtains(P, t, W);
-  // 地毯
-  ctx.fillStyle = P.rug;
-  ctx.beginPath(); ctx.ellipse(G.rug.x, G.rug.y, G.rug.rx, G.rug.ry, 0, 0, TAU); ctx.fill();
-  ctx.strokeStyle = 'rgba(255,255,255,0.38)'; ctx.lineWidth = 4;
-  ctx.beginPath(); ctx.ellipse(G.rug.x, G.rug.y, G.rug.rx * 0.82, G.rug.ry * 0.78, 0, 0, TAU); ctx.stroke();
+  // 地毯（几何对称图案，点一下换配色）
+  drawRug(G, P);
   // 白天窗边的光斑（丝绒帘展开盖住窗时没有直射光）
   if (P.sunPatch && !curtainOn('velvet')) drawSunPatch(G);
   // 猫爬架 / 猫窝 / 猫砂盆 / 粮碗
@@ -2656,6 +2805,164 @@ function drawCatSide(cat, b, pose, t, R, whiteAmt) {
   ctx.restore();
 }
 
+/* ---- 花样动作：摊平（猫饼）/ 四脚朝天打滚 / 追自己的尾巴 ---- */
+function drawCatSploot(cat, b, t, R, whiteAmt) {
+  const br = Math.sin(t * 1.9 + R.x * 0.01) * 1.5;
+  const tailW = b.shag ? 20 : 9 + 6 * Math.min(1.25, b.fluffy || 0);
+  // 西伯利亚：蓬松外圈
+  if (b.shag) {
+    ctx.fillStyle = b.base;
+    ctx.beginPath(); ctx.ellipse(0, -18, 62 + br * 0.4, 27 + br * 0.3, 0, 0, TAU); ctx.fill();
+  }
+  // 摊开的身子
+  ctx.fillStyle = b.base;
+  ctx.beginPath(); ctx.ellipse(0, -17, 55 + br * 0.4, 23 + br * 0.3, 0, 0, TAU); ctx.fill();
+  // 后腿向两侧摊开（青蛙腿）
+  for (const sgn of [-1, 1]) {
+    ctx.fillStyle = b.base;
+    ctx.beginPath(); ctx.ellipse(sgn * 50, -8, 15, 8.5, sgn * 0.45, 0, TAU); ctx.fill();
+    ctx.fillStyle = b.belly;
+    ctx.beginPath(); ctx.ellipse(sgn * 60, -4, 6, 4, sgn * 0.3, 0, TAU); ctx.fill();
+  }
+  // 肚子/胸口
+  ctx.fillStyle = b.belly;
+  ctx.beginPath(); ctx.ellipse(0, -15, 28, 14 + br * 0.2, 0, 0, TAU); ctx.fill();
+  if (b.coat === 'tuxedo') {
+    ctx.beginPath(); ctx.ellipse(0, -17, 38, 17, 0, 0, TAU); ctx.fill();
+  }
+  // 背纹
+  if (b.stripe) {
+    ctx.strokeStyle = b.stripe; ctx.lineWidth = 3; ctx.lineCap = 'round';
+    ctx.beginPath();
+    for (const sx of [-32, -16, 16, 32]) { ctx.moveTo(sx, -34); ctx.quadraticCurveTo(sx + (sx < 0 ? 3 : -3), -28, sx + (sx < 0 ? 2 : -2), -22); }
+    ctx.stroke();
+  }
+  // 前腿笔直伸向前方
+  for (const sgn of [-1, 1]) {
+    ctx.fillStyle = b.base;
+    rr(sgn * 14 - 5.5, -20, 11, 24, 5.5); ctx.fill();
+    ctx.fillStyle = b.belly;
+    ctx.beginPath(); ctx.ellipse(sgn * 14, 2, 8, 4.6, 0, 0, TAU); ctx.fill();
+    ctx.strokeStyle = 'rgba(60,45,35,0.3)'; ctx.lineWidth = 1.2;
+    ctx.beginPath(); ctx.moveTo(sgn * 14 - 2.4, 4.6); ctx.lineTo(sgn * 14 - 2.4, 0.4); ctx.moveTo(sgn * 14 + 2.4, 4.6); ctx.lineTo(sgn * 14 + 2.4, 0.4); ctx.stroke();
+  }
+  // 尾巴平放在身侧
+  const tw = Math.sin(t * 1.6 + 0.6) * 3;
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = b.base; ctx.lineWidth = tailW;
+  ctx.beginPath(); ctx.moveTo(42, -10); ctx.quadraticCurveTo(74, -4, 94 + tw, 1); ctx.stroke();
+  if (b.stripe) {
+    ctx.strokeStyle = b.stripe; ctx.lineWidth = tailW * 0.4; ctx.setLineDash([3, 10]);
+    ctx.beginPath(); ctx.moveTo(42, -10); ctx.quadraticCurveTo(74, -4, 94 + tw, 1); ctx.stroke();
+    ctx.setLineDash([]);
+  } else if (b.coat === 'tuxedo') {
+    ctx.strokeStyle = b.belly; ctx.lineWidth = tailW * 0.9;
+    ctx.beginPath(); ctx.arc(94 + tw, 1, tailW * 0.44, 0, TAU); ctx.fillStyle = b.belly; ctx.fill();
+  }
+  // 头（抬起来看着你）
+  ctx.save();
+  ctx.translate(0, -45 + br * 0.3);
+  drawHead(b, 28, R.blinkT > 0 ? 'open' : (Math.sin(t * 0.7 + R.x) > 0.86 ? 'happy' : 'open'), t, R.blinkT > 0, whiteAmt);
+  ctx.restore();
+}
+function drawCatRoll(cat, b, t, R, whiteAmt) {
+  const rock = Math.sin(t * 5.2) * 0.22;
+  const tailW = b.shag ? 20 : 9 + 6 * Math.min(1.25, b.fluffy || 0);
+  ctx.save();
+  ctx.translate(0, -22); ctx.rotate(rock); ctx.translate(0, 22);
+  // 尾巴在身后地上摆
+  const tw = Math.sin(t * 6.5) * 5;
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = b.base; ctx.lineWidth = tailW;
+  ctx.beginPath(); ctx.moveTo(-38, -12); ctx.quadraticCurveTo(-62, -4 + tw * 0.3, -80, 1 + tw); ctx.stroke();
+  if (b.stripe) {
+    ctx.strokeStyle = b.stripe; ctx.lineWidth = tailW * 0.4; ctx.setLineDash([3, 10]);
+    ctx.beginPath(); ctx.moveTo(-38, -12); ctx.quadraticCurveTo(-62, -4 + tw * 0.3, -80, 1 + tw); ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  // 西伯利亚：蓬松垫底
+  if (b.shag) {
+    ctx.fillStyle = b.base;
+    ctx.beginPath(); ctx.ellipse(0, -22, 50, 25, 0, 0, TAU); ctx.fill();
+  }
+  // 仰躺的身子
+  ctx.fillStyle = b.base;
+  ctx.beginPath(); ctx.ellipse(0, -22, 44, 20, 0, 0, TAU); ctx.fill();
+  // 肚皮朝上
+  ctx.fillStyle = b.belly;
+  ctx.beginPath(); ctx.ellipse(2, -25, 29, 13.5, 0, 0, TAU); ctx.fill();
+  // 四只脚朝天乱蹬
+  const paws = [[-16, -46, 0], [14, -50, 1.6], [-34, -40, 3.1], [34, -42, 4.4]];
+  for (const [px, py, ph] of paws) {
+    const wig = Math.sin(t * 9 + ph) * 4;
+    const up = px < -28 || px > 28 ? 17 : 21;
+    ctx.fillStyle = px > 26 ? b.shade : b.base;
+    rr(px - 4.5, py - up + wig * 0.5, 9, up, 4.5); ctx.fill();
+    ctx.fillStyle = b.belly;
+    ctx.beginPath(); ctx.ellipse(px, py - up + wig * 0.5, 6.5, 4.6, 0, 0, TAU); ctx.fill();
+  }
+  // 虎斑肚皮上的小点
+  if (b.stripe) {
+    ctx.fillStyle = b.stripe;
+    ctx.beginPath(); ctx.arc(-10, -28, 2.4, 0, TAU); ctx.arc(2, -31, 2.4, 0, TAU); ctx.arc(14, -28, 2.4, 0, TAU); ctx.fill();
+  }
+  // 头歪在地上，眯眼开心
+  ctx.save();
+  ctx.translate(-34, -27 + rock * 6);
+  ctx.rotate(-0.32 + rock * 0.4);
+  drawHead(b, 23, 'happy', t, false, whiteAmt);
+  ctx.restore();
+  ctx.restore();
+}
+function drawCatChase(cat, b, t, R, whiteAmt) {
+  const tailW = b.shag ? 20 : 9 + 6 * Math.min(1.25, b.fluffy || 0);
+  const a = t * 7.2;
+  const sc = Math.cos(a);
+  const hop = Math.abs(Math.sin(a)) * 4;
+  // 原地转圈：用水平压扁/翻转假装转身
+  ctx.save();
+  ctx.translate(0, -hop);
+  ctx.scale(sc >= 0 ? Math.max(0.3, sc) : -Math.max(0.3, -sc), 1);
+  // 西伯利亚外圈
+  if (b.shag) {
+    ctx.fillStyle = b.base;
+    ctx.beginPath(); ctx.ellipse(-2, -28, 38, 36, 0, 0, TAU); ctx.fill();
+  }
+  // 身子拱着
+  ctx.fillStyle = b.base;
+  ctx.beginPath(); ctx.ellipse(-4, -28, 31, 31, 0, 0, TAU); ctx.fill();
+  // 胸口
+  ctx.fillStyle = b.belly;
+  ctx.beginPath(); ctx.ellipse(6, -24, 16, 19, 0, 0, TAU); ctx.fill();
+  if (b.stripe) {
+    ctx.strokeStyle = b.stripe; ctx.lineWidth = 3.4; ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-20, -46); ctx.quadraticCurveTo(-14, -40, -15, -32);
+    ctx.moveTo(-6, -52); ctx.quadraticCurveTo(-1, -44, -2, -35);
+    ctx.stroke();
+  }
+  // 尾巴绕到身前，尾尖在甩
+  const tipX = 34 + Math.sin(t * 11) * 5, tipY = -6 + Math.cos(t * 11) * 4;
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = b.base; ctx.lineWidth = tailW;
+  ctx.beginPath(); ctx.moveTo(-24, -12); ctx.bezierCurveTo(-38, -2, -10, 8, 16, 4); ctx.quadraticCurveTo(28, 2, tipX, tipY); ctx.stroke();
+  if (b.stripe) {
+    ctx.strokeStyle = b.stripe; ctx.lineWidth = tailW * 0.4; ctx.setLineDash([3, 9]);
+    ctx.beginPath(); ctx.moveTo(-24, -12); ctx.bezierCurveTo(-38, -2, -10, 8, 16, 4); ctx.quadraticCurveTo(28, 2, tipX, tipY); ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  // 前爪扒拉尾巴
+  ctx.fillStyle = b.belly;
+  ctx.beginPath(); ctx.ellipse(16, -6, 7, 5, 0.3, 0, TAU); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(6, -3, 7, 5, 0.1, 0, TAU); ctx.fill();
+  // 脑袋低下去盯着尾巴
+  ctx.save();
+  ctx.translate(20, -30 + Math.sin(t * 11 + 0.5) * 2);
+  ctx.rotate(0.5 + Math.sin(t * 11) * 0.1);
+  drawHead(b, 24, 'excited', t, false, whiteAmt);
+  ctx.restore();
+  ctx.restore();
+}
 function drawCat(cat, now) {
   const R = rt[cat.id]; if (!R) return;
   const b = BREED_BY_ID[cat.breed];
@@ -2667,18 +2974,22 @@ function drawCat(cat, now) {
   // 影子
   ctx.fillStyle = 'rgba(70,50,30,0.16)';
   ctx.beginPath();
-  ctx.ellipse(0, 2, (R.pose === 'walk' ? 44 : R.pose === 'sleep' ? 52 : 36) * S, 8 * S, 0, 0, TAU);
+  ctx.ellipse(0, 2, (R.pose === 'walk' ? 44 : R.pose === 'sleep' ? 52 : R.pose === 'sploot' ? 64 : R.pose === 'roll' ? 52 : R.pose === 'chase' ? 42 : 36) * S, 8 * S, 0, 0, TAU);
   ctx.fill();
   ctx.scale(S, S);
   if (R.pose === 'walk' || R.pose === 'eat' || R.pose === 'litter') drawCatSide(cat, b, R.pose, state.time, R, whiteAmt);
   else if (R.pose === 'sleep') drawCatLoaf(cat, b, state.time, R, whiteAmt);
+  else if (R.pose === 'sploot') drawCatSploot(cat, b, state.time, R, whiteAmt);
+  else if (R.pose === 'roll') drawCatRoll(cat, b, state.time, R, whiteAmt);
+  else if (R.pose === 'chase') drawCatChase(cat, b, state.time, R, whiteAmt);
   else drawCatSit(cat, b, R.pose, state.time, R, whiteAmt);
   ctx.restore();
   // 选中的猫头顶小名牌
   if (state.selected === cat.id) {
     ctx.font = `700 12px ${FONT}`;
     const tw = ctx.measureText(cat.name).width + 18;
-    const py = R.y - (R.bed ? 80 : 150) * S - 6;
+    const tagH = R.bed ? 80 : ({ sploot: 78, roll: 88, chase: 112 }[R.pose] || 150);
+    const py = R.y - tagH * S - 6;
     ctx.fillStyle = 'rgba(255,251,244,0.9)';
     rr(R.x - tw / 2, py - 18, tw, 22, 11); ctx.fill();
     ctx.fillStyle = INK; ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
@@ -3684,7 +3995,7 @@ function onDown(x, y) {
   }
   const h = hitTest(x, y);
   const c = catAt(x, y);
-  if (h && !(h.tag === 'curtain' && c)) { h.fn(); return; }
+  if (h && !((h.tag === 'curtain' || h.tag === 'rug') && c)) { h.fn(); return; }
   if (c) { selectCat(c.id); petCat(c); return; }
 }
 function onKey(e) {
