@@ -243,6 +243,7 @@ function defaultSave(now) {
     memories: [], log: [], muted: false, selected: null, nextId: 1,
     curtains: { lace: false, velvet: false },     // 窗帘：true = 展开（盖住窗），false = 挂起（收拢在两侧）
     logTrimmed: false,                            // 日志超出上限被清理过
+    music: true,                                  // 背景音乐开关
     obs: freshObs(fmtDate(now)),
   };
 }
@@ -258,6 +259,7 @@ function normalizeSave(o, now) {
   s.bowl = Math.round(num(o.bowl, 0, BOWL_MAX, 0));
   s.litter = num(o.litter, 0, 100, 20);
   s.muted = !!o.muted;
+  s.music = o.music !== false;
   s.curtains = { lace: !!(o.curtains && o.curtains.lace), velvet: !!(o.curtains && o.curtains.velvet) };
   s.nextId = Math.max(1, Math.round(num(o.nextId, 1, 1e9, 1)));
   s.selected = typeof o.selected === 'string' ? o.selected : null;
@@ -476,6 +478,200 @@ function toggleMute() {
   }
   if (!au.muted) sfxUi();
   persist(true);
+}
+
+const BGM_SONGS = [
+  // 斯卡布罗集市：97.2 秒，白天播
+  { name: '斯卡布罗集市', ms: 150, night: false, notes:
+      'D4:2 A4:2 F4:2 E4:2 C4:4 D4:2 A4:2 F4:2 E4:2 G4:4 D4:2 A4:2 F4:2 C4:2 E4:4 D4:2 A4:2 F4:2 C4:2 ' +
+      'G4:4 D4:2 A4:2 F4:2 C4:2 E4:2 D4:2 D4:12 D4:8 D4:4 A4:2 A4:8 A4:2 E4:2 E4:2 E4:2 F4:2 E4:4 D4:24 ' +
+      'D4:2 F4:2 A4:4 C5:4 D5:8 C5:4 A4:4 B4:4 G4:4 A4:24 D4:2 A4:2 F4:2 E4:2 D4:2 C4:2 E4:2 D4:2 D4:4 ' +
+      'D5:4 D5:8 D5:4 C5:8 A4:4 A4:4 G4:4 F4:4 E4:2 C4:2 C5:8 D4:2 A4:2 F4:2 E4:2 D4:4 D4:8 A4:4 G4:8 ' +
+      'F4:4 E4:4 D4:4 C4:4 D4:24 D4:2 A4:2 F4:2 E4:2 D4:2 C4:2 E4:2 D4:2 C4:2 D4:2 D4:4 D4:8 D4:4 A4:2 ' +
+      'A4:8 A4:2 E4:2 E4:2 E4:2 F4:2 E4:4 D4:24 D4:2 F4:2 A4:4 C5:4 D5:8 C5:4 A4:4 B4:4 G4:4 A4:24 D4:2 ' +
+      'A4:2 F4:2 E4:2 D4:2 C4:2 E4:2 D4:2 D4:4 D5:4 D5:8 D5:4 C5:8 A4:4 A4:4 G4:4 F4:4 E4:2 C4:2 C5:8 ' +
+      'D4:2 A4:2 F4:2 E4:2 D4:4 D4:8 A4:4 G4:8 F4:4 E4:4 D4:4 C4:4 D4:44 -:4' },
+  // 贝加尔湖畔：115.2 秒，白天播
+  { name: '贝加尔湖畔', ms: 150, night: false, notes:
+      '-:4 D4:2 E4:2 F4:4 C5:4 A#4:16 -:4 C4:2 D4:2 E4:4 A#4:4 A4:16 -:4 A4:4 D5:4 C5:4 A#4:8 G4:8 E4:8 ' +
+      'A4:4 G4:4 D5:16 -:4 D4:2 E4:2 F4:4 C5:4 A#4:8 -:4 -:4 -:4 C4:2 D4:2 E4:4 A#4:4 A4:8 -:4 -:4 -:4 ' +
+      'A4:2 A4:2 D5:4 C5:4 A#4:4 G4:8 -:2 F4:2 E4:4 F4:2 G4:2 G4:4 A#4:4 A4:12 -:4 E4:4 A4:2 G4:2 G4:4 ' +
+      'F4:2 E4:2 D4:4 D4:2 D4:2 D4:4 D5:4 D5:16 -:4 D4:2 D5:2 C5:4 D5:2 C5:2 A4:12 -:4 -:4 A4:2 A4:2 ' +
+      'D5:4 C5:4 A#4:4 G4:8 -:2 F4:2 E4:4 F4:2 G4:2 G4:4 A#4:4 A4:12 -:4 -:4 D4:2 D4:2 D4:4 D5:4 D5:12 ' +
+      '-:4 -:4 E5:2 F5:2 G5:4 F5:4 A4:12 -:4 -:4 A4:2 A4:2 D5:4 C5:4 A#4:4 G4:8 -:4 C5:4 D5:2 E5:2 E5:4 ' +
+      'E5:4 A5:16 E5:16 -:4 -:4 -:4 -:4 -:4 D4:2 E4:2 F4:4 C5:4 A#4:12 -:4 -:4 C4:2 D4:2 E4:4 A#4:4 ' +
+      'A4:12 -:4 -:4 A4:2 A4:2 D5:4 C5:2 A#4:2 A#4:2 G4:2 G4:8 -:2 F4:2 E4:4 A4:2 G4:2 G4:4 F4:4 D4:12 ' +
+      '-:4 D4:12 -:4 -:4 A4:2 A4:2 D5:4 C5:4 A#4:4 G4:8 -:2 F4:2 E4:4 A4:2 G4:2 G4:4 E4:2 F4:2 D4:12 ' +
+      '-:4' },
+  // 春庭雪：107.5 秒，夜里播
+  { name: '春庭雪', ms: 210, night: true, notes:
+      'E4:4 C#4:4 B3:4 A3:4 E4:6 F#4:1 E4:1 B3:4 E4:2 C#4:2 -:2 C#4:1 B3:1 C#4:2 E4:2 C#4:2 B3:2 A3:2 ' +
+      'E4:2 F#4:12 -:2 A3:1 B3:1 C#4:4 A3:2 B3:2 C#4:3 A3:1 A3:2 G#3:2 F#3:8 -:6 A3:1 G#3:1 F#3:6 G#3:1 ' +
+      'A3:1 B3:6 C#4:1 D4:1 C#4:12 C#4:1 B3:1 B3:2 F#3:2 F#4:1 E4:1 F#4:1 E4:1 F#4:1 E4:1 B3:4 B3:2 ' +
+      'C#4:2 F#4:3 C#4:1 B3:2 E4:2 C#4:4 -:2 F#3:1 G#3:1 A3:6 C#4:2 B3:2 B3:1 C#4:1 A3:2 G#3:2 F#3:12 ' +
+      '-:4 C#4:6 A3:1 B3:1 C#4:4 F#3:2 A3:2 G#4:3 A3:1 G#3:2 E4:2 C#3:4 -:2 A3:1 G#3:1 F#3:6 G#3:1 A3:1 ' +
+      'B3:6 C#4:1 D4:1 C#4:12 C#4:2 B3:2 F#3:2 F#4:1 E4:1 F#4:2 E4:2 B3:4 B3:2 C#4:2 E4:3 C#4:1 B3:2 ' +
+      'B3:1 C#4:1 A3:4 -:2 F#3:1 G#3:1 A3:4 -:2 B3:1 C#4:1 B3:2 C#4:2 E4:2 G#4:2 F#4:4 F#4:6 -:2 C#4:2 ' +
+      'E4:2 F#4:6 A4:2 G#4:2 A4:1 G#4:1 F#4:2 E4:2 C#4:2 C#4:1 E4:1 E4:2 B3:2 C#4:4 C#4:2 E4:2 F#4:4 ' +
+      '-:2 A4:2 G#4:2 E4:2 A4:2 B4:2 B4:3 C#5:1 C#5:8 A4:2 G#4:2 F#5:2 E5:2 E5:2 C#5:2 B4:4 B4:2 A4:2 ' +
+      'E4:2 B4:2 B4:2 C#5:2 A4:4 -:2 F#4:1 G#4:1 A4:6 B4:1 C#5:1 C#5:2 G#4:2 G#4:2 E4:2 E4:2 F#4:2 ' +
+      'F#4:12 A4:6 B4:1 C#5:1 C#5:2 G#4:2 G#4:2 E4:2 E4:2 F#4:2 F#4:8 -:2 F#4:1 G#4:1 A4:6 C#5:2 B4:2 ' +
+      'C#5:4 G#4:2 E4:4 F#4:12' },
+  // 逍遥叹：118.1 秒，夜里播
+  { name: '逍遥叹', ms: 205, night: true, notes:
+      '-:12 B3:2 G#4:2 F#4:1 E4:1 E4:2 E4:2 E4:6 B3:2 G#4:2 F#4:1 E4:1 E4:2 E4:2 E4:2 F#4:2 F#4:2 F#4:2 ' +
+      'E4:2 F#4:2 G#4:2 G#4:2 G#4:6 E4:2 C#5:2 C#5:2 C#5:2 C#5:2 C#5:2 C#5:4 C#5:2 G#4:2 B4:2 B4:2 B4:2 ' +
+      'C#5:1 B4:1 B4:4 B3:2 G#4:2 A4:4 A4:2 G#4:2 A4:2 G#4:2 F#4:1 E4:1 E4:2 E4:2 F#4:2 F#4:2 F#4:6 ' +
+      'B3:2 G#4:2 F#4:1 E4:1 E4:2 E4:2 E4:6 B3:2 G#4:2 F#4:1 E4:1 E4:2 E4:2 E4:6 B3:2 G#4:2 F#4:1 E4:1 ' +
+      'E4:2 E4:2 E4:2 F#4:2 F#4:2 F#4:2 E4:2 F#4:2 G#4:2 G#4:2 G#4:6 E4:2 C#5:2 C#5:2 C#5:2 C#5:2 C#5:2 ' +
+      'C#5:4 C#5:2 G#4:2 B4:2 B4:2 B4:2 C#5:1 B4:1 B4:4 B3:2 G#4:2 A4:4 A4:2 G#4:2 A4:2 G#4:2 F#4:2 ' +
+      'E4:2 E4:2 B4:2 B4:12 -:2 E4:2 E4:2 F#4:2 G#4:4 G#4:2 B4:2 C#5:3 D#5:1 C#5:2 B4:2 G#4:8 -:2 E4:2 ' +
+      'E4:2 F#4:2 G#4:3 F#4:1 F#4:2 E4:2 G#4:2 B4:2 B4:2 C#5:2 F#4:8 -:2 G#4:2 G#4:2 A#4:2 C5:4 B4:2 ' +
+      'G#4:2 D#5:2 C#5:2 D#5:2 E5:2 D#5:2 C#5:6 -:2 C#5:2 C#5:2 B4:2 B4:3 G#4:1 F#4:2 E4:2 F#4:2 G#4:2 ' +
+      'F#4:2 E4:2 F#4:2 G#4:2 F#4:2 E4:2 -:2 E4:2 E4:2 F#4:2 G#4:4 G#4:2 B4:2 C#5:3 D#5:1 C#5:2 B4:2 ' +
+      'G#4:8 -:2 E4:2 E4:2 F#4:2 G#4:3 F#4:1 F#4:2 E4:2 G#4:2 B4:2 B4:2 C#5:2 F#4:8 -:2 G#4:2 G#4:2 ' +
+      'A#4:2 C5:4 B4:2 G#4:2 D#5:2 C#5:2 D#5:2 E5:2 D#5:2 C#5:6 -:2 C#5:2 C#5:2 B4:2 B4:3 G#4:1 F#4:2 ' +
+      'E4:2 F#4:2 G#4:2 F#4:2 E4:2 -:2 F#4:2 G#4:2 F#4:1 E4:1 G#4:4 B4:2 B4:2 G#4:2 F#4:2 G#4:4 G#4:2 ' +
+      'F#4:2 C#4:2 B3:2 F#4:8 G#4:4 B4:2 B4:2 G#4:2 F#4:2 C#5:4 B4:2 G#4:2 B4:2 F#4:2 E4:8' },
+];
+/* ---- 八音盒小电台：白天放轻快的，夜里放安静的；每首放完静默 18–32 秒再下一首 ---- */
+const bgm = { on: true, ready: false, gain: null, echo: null, song: -1, i: 0, t0: 0, endAt: 0, gapUntil: 0, last: -1, hidden: false, nightNow: false, parsed: null };
+function bgmFreq(name) {
+  const m = /^([A-G])(#|b)?(-?\d)$/.exec(name);
+  if (!m) return 0;
+  const pc = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 }[m[1]];
+  const acc = m[2] === '#' ? 1 : m[2] === 'b' ? -1 : 0;
+  const midi = (parseInt(m[3], 10) + 1) * 12 + pc + acc;
+  return 440 * Math.pow(2, (midi - 69) / 12);
+}
+function bgmParse(s) {
+  const evs = []; let t = 0;
+  for (const tok of s.trim().split(/\s+/)) {
+    const p = tok.split(':');
+    const d = +p[1] || 0;
+    if (p[0] !== '-') evs.push({ t, d, f: bgmFreq(p[0]) });
+    t += d;
+  }
+  return { evs, steps: t };
+}
+function bgmInit() {
+  if (bgm.ready) return true;
+  const c = auInit(); if (!c) return false;
+  bgm.gain = c.createGain();
+  bgm.gain.gain.value = 0.0001;
+  bgm.gain.connect(au.master);
+  // 一点轻回声，像在小房间里听八音盒
+  bgm.echo = c.createDelay(1.2);
+  bgm.echo.delayTime.value = 0.31;
+  const elp = c.createBiquadFilter();
+  elp.type = 'lowpass'; elp.frequency.value = 2300;
+  const efb = c.createGain();
+  efb.gain.value = 0.26;
+  bgm.gain.connect(bgm.echo);
+  bgm.echo.connect(elp); elp.connect(efb); efb.connect(bgm.echo);
+  bgm.echo.connect(au.master);
+  bgm.ready = true;
+  return true;
+}
+function bgmNote(t, f, dur) {
+  const c = au.ctx;
+  const len = Math.min(1.9, Math.max(0.45, dur + 0.55));
+  const peak = 0.17 * (bgm.nightNow ? 0.7 : 1);
+  const g = c.createGain();
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(peak, t + 0.006);
+  g.gain.exponentialRampToValueAtTime(Math.max(0.0002, peak * 0.34), t + 0.3);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + len);
+  const mk = (mult, amp, type) => {
+    const o = c.createOscillator(); o.type = type || 'sine'; o.frequency.value = f * mult;
+    const og = c.createGain(); og.gain.value = amp;
+    o.connect(og); og.connect(g);
+    o.start(t); o.stop(t + len + 0.05);
+  };
+  mk(1, 1); mk(2.002, 0.2); mk(4.01, 0.06);
+  g.connect(bgm.gain);
+}
+function bgmPool(h) {
+  const night = h >= 22 || h < 6;
+  const idx = BGM_SONGS.map((s, i) => i);
+  const pool = idx.filter(i => BGM_SONGS[i].night === night);
+  return pool.length ? pool : idx;
+}
+function bgmStartSong() {
+  const c = au.ctx; if (!c) return;
+  if (!bgm.parsed) bgm.parsed = BGM_SONGS.map(s => bgmParse(s.notes));
+  const pool = bgmPool(curHour());
+  const cands = pool.filter(i => i !== bgm.last);
+  const pick = cands.length ? cands[Math.floor(Math.random() * cands.length)] : pool[0];
+  const S = BGM_SONGS[pick];
+  bgm.song = pick; bgm.i = 0; bgm.t0 = c.currentTime + 0.3; bgm.last = pick;
+  bgm.nightNow = !!S.night;
+  bgm.endAt = bgm.t0 + bgm.parsed[pick].steps * S.ms / 1000;
+}
+function bgmPump() {
+  if (!bgm.on || bgm.hidden || !bgm.ready || !au.ctx) return;
+  const c = au.ctx;
+  if (bgm.song < 0) {
+    if (c.currentTime >= bgm.gapUntil) bgmStartSong();
+    if (bgm.song < 0) return;
+  }
+  const S = BGM_SONGS[bgm.song], evs = bgm.parsed[bgm.song].evs, stepS = S.ms / 1000;
+  const ahead = c.currentTime + 0.45;
+  while (bgm.i < evs.length && bgm.t0 + evs[bgm.i].t * stepS <= ahead) {
+    const e = evs[bgm.i++];
+    bgmNote(bgm.t0 + e.t * stepS, e.f, e.d * stepS);
+  }
+  if (bgm.i >= evs.length && c.currentTime >= bgm.endAt - 0.1) {
+    bgm.song = -1; bgm.i = 0;
+    bgm.gapUntil = bgm.endAt + rand(18, 32);
+  }
+}
+// 第一次点屏幕（解锁音频）时调一下
+function bgmKick() {
+  if (save.music === false) { bgm.on = false; return; }
+  bgm.on = true;
+  if (!bgmInit() || bgm.hidden) return;
+  bgm.gain.gain.setTargetAtTime(0.5, au.ctx.currentTime, 0.08);
+  bgmPump();
+}
+function bgmSetOn(v) {
+  bgm.on = !!v;
+  save.music = bgm.on;
+  if (bgm.on && bgmInit()) {
+    const c = au.ctx;
+    bgm.gain.gain.setTargetAtTime(0.5, c.currentTime, 0.1);
+    if (!bgm.hidden) { bgm.song = -1; bgm.gapUntil = c.currentTime + 0.35; }
+  } else if (bgm.ready) {
+    bgm.gain.gain.setTargetAtTime(0.0001, au.ctx.currentTime, 0.06);
+    bgm.song = -1; bgm.i = 0;
+  }
+}
+function toggleMusic() {
+  bgmSetOn(!bgm.on);
+  toast('背景音乐：' + (bgm.on ? '开' : '关'));
+  sfxUi();
+  persist(true);
+}
+function bgmHidden(hide) {
+  bgm.hidden = hide;
+  if (!bgm.ready || !au.ctx) return;
+  const c = au.ctx;
+  if (hide) { bgm.gain.gain.setTargetAtTime(0.0001, c.currentTime, 0.05); bgm.song = -1; bgm.i = 0; }
+  else if (bgm.on) { bgm.gain.gain.setTargetAtTime(0.5, c.currentTime, 0.1); bgm.gapUntil = c.currentTime + 0.6; }
+}
+function drawMusicIcon(cx, cy) {
+  ctx.fillStyle = INK;
+  ctx.beginPath(); ctx.ellipse(cx - 3.5, cy + 5, 5.2, 4, -0.35, 0, TAU); ctx.fill();
+  ctx.fillRect(cx + 0.4, cy - 9, 2.2, 14.5);
+  ctx.beginPath();
+  ctx.moveTo(cx + 2.6, cy - 9);
+  ctx.quadraticCurveTo(cx + 10.5, cy - 7, cx + 9, cy + 1.5);
+  ctx.quadraticCurveTo(cx + 8.2, cy - 3.4, cx + 2.6, cy - 4.2);
+  ctx.closePath(); ctx.fill();
+  if (!bgm.on) {
+    ctx.strokeStyle = '#C8604F'; ctx.lineWidth = 2; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(cx - 8.5, cy + 8.5); ctx.lineTo(cx + 9, cy - 8.5); ctx.stroke();
+  }
 }
 
 /* ===================== 5. 状态 ===================== */
@@ -2604,32 +2800,39 @@ function drawTopBar() {
     addHit(x, y, cw, chh, () => openAdopt(false));
   }
   if (narrow) {
-    // 右侧竖排：回忆簿 / 备份 / 静音
-    const bw = sideW, bh = 34, bxs = VW - 8 - bw;
-    drawTopBtn(bxs, 8, bw, bh, '回忆簿', () => openMemory(), false, 12.5, 11);
-    drawTopBtn(bxs, 46, bw, bh, '备份', () => { state.modal = 'backup'; sfxUi(); }, true, 12.5, 11);
-    const my = 84;
-    const mh = mouseIn(bxs, my, bw, bh);
-    ctx.fillStyle = mh ? 'rgba(255,255,255,0.97)' : 'rgba(255,251,244,0.86)';
-    rr(bxs, my, bw, bh, 11); ctx.fill();
-    ctx.strokeStyle = 'rgba(150,120,90,0.38)'; ctx.lineWidth = 1.4; ctx.stroke();
-    drawSpeakerIcon(bxs + bw / 2, my + bh / 2);
-    addHit(bxs, my, bw, bh, toggleMute);
+    // 右侧竖排 4 个：回忆簿 / 备份 / 音乐 / 静音
+    const bw = sideW, bh = 30, bxs = VW - 8 - bw;
+    drawTopBtn(bxs, 8, bw, bh, '回忆簿', () => openMemory(), false, 12, 10);
+    drawTopBtn(bxs, 42, bw, bh, '备份', () => { state.modal = 'backup'; sfxUi(); }, true, 12, 10);
+    const iconBtn = (yy, fn, drawIcon) => {
+      const mh = mouseIn(bxs, yy, bw, bh);
+      ctx.fillStyle = mh ? 'rgba(255,255,255,0.97)' : 'rgba(255,251,244,0.86)';
+      rr(bxs, yy, bw, bh, 10); ctx.fill();
+      ctx.strokeStyle = 'rgba(150,120,90,0.38)'; ctx.lineWidth = 1.4; ctx.stroke();
+      drawIcon(bxs + bw / 2, yy + bh / 2);
+      addHit(bxs, yy, bw, bh, fn);
+    };
+    iconBtn(76, toggleMusic, drawMusicIcon);
+    iconBtn(110, toggleMute, drawSpeakerIcon);
   } else {
-    // 右上按钮
+    // 右上按钮：回忆簿 / 备份 / 音乐 / 静音
     const bw1 = 78, bw2 = 60, bw3 = 44, gap = 8, by = 14, bh = 38;
-    let bx = VW - 16 - (bw1 + bw2 + bw3 + gap * 2);
+    let bx = VW - 16 - (bw1 + bw2 + bw3 * 2 + gap * 3);
     drawTopBtn(bx, by, bw1, bh, '回忆簿', () => openMemory());
     bx += bw1 + gap;
     drawTopBtn(bx, by, bw2, bh, '备份', () => { state.modal = 'backup'; sfxUi(); }, true);
     bx += bw2 + gap;
-    // 静音
-    const mh = mouseIn(bx, by, bw3, bh);
-    ctx.fillStyle = mh ? 'rgba(255,255,255,0.97)' : 'rgba(255,251,244,0.86)';
-    rr(bx, by, bw3, bh, 14); ctx.fill();
-    ctx.strokeStyle = 'rgba(150,120,90,0.38)'; ctx.lineWidth = 1.4; ctx.stroke();
-    drawSpeakerIcon(bx + bw3 / 2, by + bh / 2);
-    addHit(bx, by, bw3, bh, toggleMute);
+    const iconBtn = (fn, drawIcon) => {
+      const mh = mouseIn(bx, by, bw3, bh);
+      ctx.fillStyle = mh ? 'rgba(255,255,255,0.97)' : 'rgba(255,251,244,0.86)';
+      rr(bx, by, bw3, bh, 14); ctx.fill();
+      ctx.strokeStyle = 'rgba(150,120,90,0.38)'; ctx.lineWidth = 1.4; ctx.stroke();
+      drawIcon(bx + bw3 / 2, by + bh / 2);
+      addHit(bx, by, bw3, bh, fn);
+      bx += bw3 + gap;
+    };
+    iconBtn(toggleMusic, drawMusicIcon);
+    iconBtn(toggleMute, drawSpeakerIcon);
   }
 }
 function drawTopBtn(x, y, w, h, label, fn, modal, fs, rad) {
@@ -3377,6 +3580,11 @@ function confirmImport() {
   save = sv;
   au.muted = !!save.muted;
   if (au.ctx && au.master) au.master.gain.value = au.muted ? 0 : 0.8;
+  bgm.on = save.music !== false;
+  if (bgm.ready && au.ctx) {
+    bgm.gain.gain.setTargetAtTime(bgm.on ? 0.5 : 0.0001, au.ctx.currentTime, 0.08);
+    bgm.song = -1; bgm.i = 0; bgm.gapUntil = au.ctx.currentTime + 0.5;
+  }
   state.now = Date.now(); state.lastSim = state.now;
   const gap = Math.max(0, state.now - save.lastSeen);
   if (gap > 0) decaySave(save, gap);
@@ -3419,6 +3627,7 @@ function onDown(x, y) {
   save.lastSeen = now;             // 出现一下：重置缺席计时
   persist();
   auInit();
+  bgmKick();
   if (state.modal) {
     const h = hitTest(x, y, true);
     if (h) h.fn();
@@ -3560,6 +3769,7 @@ function tick(dt) {
   updateBall(dt);
   updateObs(dt);
   updateParticles(dt);
+  bgmPump();
   if (state.toast.t > 0) state.toast.t = Math.max(0, state.toast.t - dt);
   state.saveTimer += dt;
   if (state.saveTimer > 20) { state.saveTimer = 0; persist(true); saveDirty = false; }
@@ -3582,6 +3792,7 @@ function boot() {
   state.lastSim = state.now;
   save = loadSave();
   au.muted = !!save.muted;
+  bgm.on = save.music !== false;
   state.selected = save.selected;
   const gap = Math.max(0, state.now - save.lastSeen);
   if (gap > 0) decaySave(save, gap);
@@ -3616,7 +3827,10 @@ canvas.addEventListener('pointermove', e => {
 canvas.addEventListener('contextmenu', e => e.preventDefault());
 window.addEventListener('keydown', onKey);
 window.addEventListener('pagehide', () => persist(true));
-document.addEventListener('visibilitychange', () => { if (document.hidden) persist(true); });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { persist(true); bgmHidden(true); }
+  else bgmHidden(false);
+});
 fileInput.addEventListener('change', () => {
   const f = fileInput.files && fileInput.files[0];
   fileInput.value = '';
